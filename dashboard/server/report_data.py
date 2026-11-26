@@ -26,6 +26,7 @@ from milabench.metrics.report import (
 )
 
 from dashboard.server.database.models import Exec, Metric, Pack, Weight
+from dashboard.server.visibility import visible_exec_clause
 
 __all__ = [
     "base_report_view",
@@ -50,7 +51,7 @@ __all__ = [
 ]
 
 
-def base_report_view(*columns, profile="default", visibility=0):
+def base_report_view(*columns, profile="default", visibility=0, allowed_private=()):
     weight_total = select(func.sum(Weight.weight * Weight.enabled.cast(Integer))).where(Weight.profile == profile).scalar_subquery()
 
     # Why not all Weight.pack are included?
@@ -72,7 +73,7 @@ def base_report_view(*columns, profile="default", visibility=0):
         .join(Exec, Metric.exec_id == Exec._id)
         .outerjoin(Weight, Weight.pack == Pack.name)
         .where(Weight.profile == profile)
-        .where(Exec.visibility == visibility)
+        .where(visible_exec_clause(visibility, allowed_private))
         .order_by(Weight.priority)
     )
 
@@ -91,8 +92,8 @@ def fetch_data(client, run_name, profile="default"):
     return fetch_data_by_query(client, stmt)
 
 
-def fetch_data_by_id(client, run_id, profile="default"):
-    stmt = (base_report_view(profile=profile)
+def fetch_data_by_id(client, run_id, profile="default", allowed_private=()):
+    stmt = (base_report_view(profile=profile, allowed_private=allowed_private)
             .where(
                 Exec._id == run_id,
                 Metric.name.in_(["gpu.memory", "gpu.load", "status", "walltime", "rate"])

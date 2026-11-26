@@ -64,6 +64,7 @@ const devNavItems: NavItem[] = [
             { label: 'Submit Job', path: '/jobs/submit' },
             { label: 'Scheduled Jobs', path: '/scheduled' },
             { label: 'Pipelines', path: '/pipelines' },
+            { label: 'Agent Activity', path: '/agent' },
             { label: 'Dashboard', path: '/realtime' },
         ]
     },

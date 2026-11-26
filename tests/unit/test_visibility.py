@@ -88,3 +88,25 @@ def test_parse_release_at_formats():
 
     with pytest.raises(ValueError):
         parse_release_at("not-a-date")
+
+
+def _visible_names(sess, **kwargs):
+    from sqlalchemy import select
+    from dashboard.server.visibility import visible_exec_clause
+
+    rows = sess.execute(select(Exec.name).where(visible_exec_clause(**kwargs)))
+    return sorted(name for (name,) in rows)
+
+
+def test_visible_exec_clause_allows_only_listed_private_runs(sess):
+    public = Exec(name="public", visibility=VISIBILITY_PUBLIC)
+    shared = Exec(name="shared", visibility=VISIBILITY_PRIVATE, share_token="tok")
+    unshared = Exec(name="unshared", visibility=VISIBILITY_PRIVATE)
+    sess.add_all([public, shared, unshared])
+    sess.commit()
+
+    # Default: public only.
+    assert _visible_names(sess) == ["public"]
+    # Bypass for the shared run only; the unshared private run stays hidden.
+    assert _visible_names(sess, allowed_private=[shared._id]) == ["public", "shared"]
+    assert "unshared" not in _visible_names(sess, allowed_private=[str(shared._id)])

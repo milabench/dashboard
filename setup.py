@@ -9,7 +9,7 @@ with open("dashboard/server/__init__.py") as file:
             version = line.split("=")[1].strip().replace('"', "")
             break
 
-extra_requires = {"plugins": ["importlib_resources"]}
+extra_requires = {"plugins": ["importlib_resources"], "mcp": ["mcp", "requests"]}
 extra_requires["all"] = sorted(set(sum(extra_requires.values(), [])))
 
 if __name__ == "__main__":
@@ -34,6 +34,7 @@ if __name__ == "__main__":
         entry_points={
             "console_scripts": [
                 "dashboard=dashboard.cli:main_force",
+                "milabench-mcp=dashboard.mcp_server:main",
             ],
         },
         setup_requires=["setuptools"],

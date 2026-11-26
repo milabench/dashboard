@@ -23,7 +23,7 @@ import {
 import { toaster } from '../ui/toaster-store';
 import { LuArrowLeft, LuRefreshCw, LuX, LuDownload, LuInfo, LuExternalLink, LuClock, LuPencil } from 'react-icons/lu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, saveSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, pushJobFolder, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles } from '../../services/api';
+import { getSlurmJobStdoutFull, getSlurmJobStderrFull, getSlurmJobStdoutSize, getSlurmJobStderrSize, getSlurmJobStatusSimple, getSshJobStatus, getSlurmJobAccounting, rerunSlurmJob, cancelSlurmJob, saveSlurmJob, getSlurmJobInfo, getSlurmJobCluster, getSlurmClusterStatus, pushJobFolder, earlySyncJob, getSlurmJobScript, getSlurmTemplates, getSlurmProfiles } from '../../services/api';
 import { JobSubmissionForm } from './JobSubmit';
 import type { JobSubmissionInitialData } from './JobSubmit';
 import { LogDisplay } from './LogDisplay';
@@ -139,12 +139,16 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
     } = useQuery({
         queryKey: ['slurm-job-status-simple', jrJobId, slurmJobId],
         queryFn: () => {
-            if (!jrJobId || !slurmJobId || slurmJobId === '-') {
+            if (!jrJobId) {
                 throw new Error('Missing job IDs');
+            }
+            // no slurm job id: a pipeline step running over ssh (data mover), its state is in its job folder
+            if (!slurmJobId || slurmJobId === '-') {
+                return getSshJobStatus(jrJobId);
             }
             return getSlurmJobStatusSimple(jrJobId, slurmJobId);
         },
-        enabled: !!jrJobId && !!slurmJobId && slurmJobId !== '-' && shouldPoll,
+        enabled: !!jrJobId && shouldPoll,
         refetchInterval: shouldPoll ? 30000 : false, // Refresh every 30 seconds when polling
         refetchIntervalInBackground: true,
         staleTime: 5000, // Consider data fresh for 5 seconds to avoid excessive requests
@@ -586,6 +590,8 @@ export const JobLogsView: React.FC<JobLogsViewProps> = () => {
         queryKey: ['slurm-profiles'],
         queryFn: getSlurmProfiles,
         enabled: isEditModalOpen,
+        // ssh profiles (data movers) only run as pipeline steps
+        select: (ps) => ps.filter((p) => p.executor !== 'ssh'),
         refetchOnWindowFocus: false,
         staleTime: 300000,
     });

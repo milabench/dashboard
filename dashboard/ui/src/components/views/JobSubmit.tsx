@@ -21,6 +21,7 @@ import { toaster } from '../ui/toaster-store';
 import { MonacoEditor } from '../shared/MonacoEditor';
 import AutocompleteInput from '../shared/AutocompleteInput';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
     submitSlurmJob,
     getSlurmTemplateContent,
@@ -117,6 +118,9 @@ interface JobSubmissionFormProps {
     activeJobs?: SlurmJob[];
     onClose?: () => void;
     initialData?: JobSubmissionInitialData;
+    // keep the cluster / profile / template in the URL (?cluster=&profile=&template=): a refresh
+    // keeps the selection and reloads them, so an edited profile or script is picked up
+    syncUrl?: boolean;
 }
 
 export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
@@ -125,15 +129,24 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
     clusters = [],
     activeJobs = [],
     onClose,
-    initialData
+    initialData,
+    syncUrl = false
 }) => {
     const queryClient = useQueryClient();
+
+    const [searchParams, setSearchParams] = useSearchParams();
+    // read once: the URL is then written from the selection
+    const [urlSelection] = useState(() => ({
+        cluster: syncUrl ? searchParams.get('cluster') : null,
+        profile: syncUrl ? searchParams.get('profile') : null,
+        template: syncUrl ? searchParams.get('template') : null,
+    }));
 
     // No form state needed - we'll build the data on-demand from refs
 
     const [selectedProfile, setSelectedProfile] = useState<string>('');
     const [selectedTemplate, setSelectedTemplate] = useState<string>('');
-    const [selectedCluster, setSelectedCluster] = useState<string>('mila');
+    const [selectedCluster, setSelectedCluster] = useState<string>(urlSelection.cluster || 'mila');
 
     // Controlled state for NumberInput components
     const [nodes, setNodes] = useState<string>('');
@@ -562,11 +575,12 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
             return;
         }
 
-        // No initialData: apply the form defaults once profiles/templates are available.
-        const defaultProfile = '1x8xA100l';
-        const defaultTemplate = 'shared_run.sh';
+        // No initialData: apply the selection of the URL, else the form defaults, once
+        // profiles/templates are available.
+        const defaultProfile = urlSelection.profile ?? (urlSelection.cluster ? '' : '1x8xA100l');
+        const defaultTemplate = urlSelection.template ?? 'shared_run.sh';
 
-        if (!defaultProfileApplied.current && profiles?.some(p => p.name === defaultProfile) && !selectedProfile) {
+        if (!defaultProfileApplied.current && clusterProfiles.some(p => p.name === defaultProfile) && !selectedProfile) {
             handleProfileSelect(defaultProfile);
             defaultProfileApplied.current = true;
         }
@@ -576,6 +590,19 @@ export const JobSubmissionForm: React.FC<JobSubmissionFormProps> = ({
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- handleProfileSelect/handleTemplateSelect/selectedProfile/selectedTemplate intentionally excluded: this is a run-once (per initialData/profiles/templates arrival) effect guarded by ref flags; the handlers are recreated every render and adding them (or the state they set) as deps would just cause redundant re-invocations, not additional side effects, but wrapping them in useCallback risks changing their identity semantics elsewhere in this large form -- not worth the risk for a mount-time-only effect.
     }, [initialData, profiles, templates]);
+
+    // Selection -> URL (replace: no history entry per click)
+    useEffect(() => {
+        if (!syncUrl) return;
+        setSearchParams((prev) => {
+            const next = new URLSearchParams(prev);
+            const set = (key: string, value: string) => (value ? next.set(key, value) : next.delete(key));
+            set('cluster', selectedCluster);
+            set('profile', selectedProfile);
+            set('template', selectedTemplate);
+            return next;
+        }, { replace: true });
+    }, [syncUrl, selectedCluster, selectedProfile, selectedTemplate, setSearchParams]);
 
     // Minimal state only for displaying script args section (not for values)
     const [scriptArgsDisplay, setScriptArgsDisplay] = React.useState<Record<string, string>>({});

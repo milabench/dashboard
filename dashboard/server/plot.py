@@ -4,9 +4,10 @@ from sqlalchemy import select, func, Float, Integer, text
 from dashboard.server.database.models import Exec, Metric, Pack, Weight
 
 from .utils import make_selection_key, make_filters
+from .visibility import visible_exec_clause
 
 
-def regular_average(exec_ids, visibility=0):
+def regular_average(exec_ids, visibility=0, allowed_private=()):
     average_perf_per_pack = (
         select(
             Metric.pack_id,
@@ -16,7 +17,7 @@ def regular_average(exec_ids, visibility=0):
         )
         .join(Exec, Exec._id == Metric.exec_id)
         .where(
-            Exec.visibility == visibility,
+            visible_exec_clause(visibility, allowed_private),
             Metric.name == "rate",
             Metric.exec_id.in_(exec_ids)
         )
@@ -26,7 +27,7 @@ def regular_average(exec_ids, visibility=0):
     return average_perf_per_pack
 
 
-def average_drop_min_max(exec_ids, visibility=0):
+def average_drop_min_max(exec_ids, visibility=0, allowed_private=()):
     # Step 1: Assign row numbers or ranks to values per group
     ranked_metrics = (
         select(
@@ -44,7 +45,7 @@ def average_drop_min_max(exec_ids, visibility=0):
         )
         .join(Exec, Exec._id == Metric.exec_id)
         .where(
-            Exec.visibility == visibility,
+            visible_exec_clause(visibility, allowed_private),
             Metric.name == "rate",
             Metric.exec_id.in_(exec_ids)
         )
@@ -76,7 +77,7 @@ def average_drop_min_max(exec_ids, visibility=0):
     )
 
 
-def median_perf(exec_ids, visibility=0):
+def median_perf(exec_ids, visibility=0, allowed_private=()):
     return (
         select(
             Metric.pack_id,
@@ -86,7 +87,7 @@ def median_perf(exec_ids, visibility=0):
         )
         .join(Exec, Exec._id == Metric.exec_id)
         .where(
-            Exec.visibility == visibility,
+            visible_exec_clause(visibility, allowed_private),
             Metric.name == "rate",
             Metric.exec_id.in_(exec_ids),
         )
@@ -114,14 +115,15 @@ def perf_per_bench_query(
     drop_min_max=True,
     perf_agg: str | None = None,
     visibility=0,
+    allowed_private=(),
 ):
     method = resolve_perf_agg(perf_agg, drop_min_max=drop_min_max)
     if method == "median":
-        average_perf_per_pack = median_perf(exec_ids, visibility=visibility)
+        average_perf_per_pack = median_perf(exec_ids, visibility=visibility, allowed_private=allowed_private)
     elif method == "mean":
-        average_perf_per_pack = regular_average(exec_ids, visibility=visibility)
+        average_perf_per_pack = regular_average(exec_ids, visibility=visibility, allowed_private=allowed_private)
     else:
-        average_perf_per_pack = average_drop_min_max(exec_ids, visibility=visibility)
+        average_perf_per_pack = average_drop_min_max(exec_ids, visibility=visibility, allowed_private=allowed_private)
 
     sub = average_perf_per_pack.subquery()
 
@@ -149,8 +151,11 @@ def perf_per_bench_query(
     return perf_per_bench
 
 
-def weighted_perf_per_bench_query(exec_ids, profile="default", drop_min_max=True, perf_agg: str | None = None):
-    perf_per_bench = perf_per_bench_query(exec_ids, profile, drop_min_max, perf_agg=perf_agg)
+def weighted_perf_per_bench_query(exec_ids, profile="default", drop_min_max=True, perf_agg: str | None = None, visibility=0, allowed_private=()):
+    perf_per_bench = perf_per_bench_query(
+        exec_ids, profile, drop_min_max, perf_agg=perf_agg,
+        visibility=visibility, allowed_private=allowed_private,
+    )
 
     # This gives the raw score per bench before weighting
     sub = perf_per_bench.subquery()
@@ -185,19 +190,24 @@ def weighted_perf_per_bench_query(exec_ids, profile="default", drop_min_max=True
     return weighted_perf_per_bench
 
 
-def sql_direct_report(exec_ids, profile="default", drop_min_max=True, more=None, benches=None, perf_agg: str | None = None):
+def sql_direct_report(exec_ids, profile="default", drop_min_max=True, more=None, benches=None, perf_agg: str | None = None, visibility=0, allowed_private=()):
     """Use SQL to directly compute the report from the metrics.
 
     But we lose a bit of flexibility when it comes to how things get computed.
     But it is much faster.
 
     When ``benches`` is set, only those pack names are included (``bench IN benches``).
+
+    Metrics are restricted to runs with ``visibility`` (default public), OR
+    whose id is in ``allowed_private`` — exec ids the caller has explicitly
+    authorized (e.g. resolved from a share token).
     """
     if more is None:
         more = []
 
     weighted_perf_per_bench = weighted_perf_per_bench_query(
-        exec_ids, profile, drop_min_max, perf_agg=perf_agg
+        exec_ids, profile, drop_min_max, perf_agg=perf_agg,
+        visibility=visibility, allowed_private=allowed_private,
     )
 
     sub = weighted_perf_per_bench.subquery()

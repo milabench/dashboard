@@ -1,14 +1,118 @@
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import re
+import os
+import shlex
+
 from .constant import *
 
 
+#
+# A pipeline is a tree of jobs: sequential nodes chain their children, parallel nodes
+# run them side by side. Every job runs with a profile, which picks its cluster and how it runs:
+#
+#   slurm   submitted with sbatch, chained with --dependency=afterok:<ids>
+#   ssh     run outside of Slurm on a node of the cluster (data mover with internet access),
+#           by a runner detached on the login node.
+#
+# Mixing both:
+#   slurm -> ssh    the runner waits for the slurm jobs (sacct) before running the script
+#   ssh -> slurm    the slurm job is submitted with --hold, the runner releases it on success
+#                   and cancels it on failure
+#   ssh -> ssh      the runner waits for the state file of the previous step
+#
+# The whole pipeline is submitted at once, the dashboard does not need to stay up.
+#
+
+
+@dataclass
+class SshStep:
+    """An ssh job waiting to be launched, once all the jobs that depend on it are known"""
+    job: "Job"
+    cluster: str
+    host: str
+    script: str
+    job_name: str
+    jr_job_id: str
+    remote_dir: str
+    # step label (0.install) and pipeline.log of the run, on the cluster
+    step: str = ""
+    log: str = ""
+    slurm_deps: list = field(default_factory=list)
+    ssh_deps: list = field(default_factory=list)
+    # held slurm jobs to release when this step succeeds: (slurm id, folders of the other
+    # ssh steps that hold the same job). The last step to complete releases it.
+    release: list = field(default_factory=list)
+
+
+@dataclass
+class Dep:
+    """Something a job has to wait for"""
+    cluster: str
+    slurm_id: str = None
+    step: SshStep = None
+    # step label of the job, for the log
+    label: str = ""
+
+
+class Scheduler:
+    """What the pipeline needs from the job runner, implemented in slurm.py"""
+
+    def profile(self, key) -> dict: ...
+    def script(self, name) -> str: ...
+    def reserve(self, cluster, job_name) -> tuple[str, str]: ...
+    def submit_slurm(self, data) -> dict: ...
+    def submit_ssh(self, data) -> dict: ...
+    def cancel(self, cluster, slurm_ids): ...
+    def pipeline_log(self, cluster, run_id) -> str:
+        """pipeline.log of the run on the cluster"""
+        ...
+    def on_submitted(self, pipeline):
+        """Every job is known, the ssh steps are about to start"""
+        ...
+
+
+def _with_pipeline_env(script, pipeline, job, log):
+    """Let the steps of a run find each other: they share JR_PIPELINE_ID (e.g. a work folder on scratch).
+    The step also logs its start in the pipeline log.
+
+    Inserted after the shebang / #SBATCH header so sbatch directives are still honored.
+    """
+    env = (
+        "# --- jobrunner pipeline ---\n"
+        f"export JR_PIPELINE_ID={pipeline.job_id}\n"
+        f"export JR_PIPELINE_NAME={pipeline.name}\n"
+        f"export JR_PIPELINE_STEP={job.step}\n"
+        f'export JR_PIPELINE_LOG="$(eval echo {log})"\n'
+        'echo "$(date -Is) [$JR_PIPELINE_STEP] started on $(hostname -s)${SLURM_JOB_ID:+ (slurm $SLURM_JOB_ID)}"'
+        ' >> "$JR_PIPELINE_LOG" 2>/dev/null || true\n'
+    )
+    # "env" of the job in the pipeline definition: the same script with other settings
+    # (the script reads them as ${VAR-default})
+    for key, value in (job.env or {}).items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise RuntimeError(f"Invalid environment variable name: {key}")
+        env += f"export {key}={shlex.quote(str(value))}\n"
+    lines = script.splitlines(keepends=True)
+    idx = 0
+    for i, line in enumerate(lines):
+        if line.strip() == "" or line.startswith("#"):
+            idx = i + 1
+        else:
+            break
+    return "".join(lines[:idx]) + env + "".join(lines[idx:])
+
+
 class JobNode:
-    def gen(self, depends_event=AFTER_OK, depends_on=None):
-        pass
+    def gen(self, scheduler, pipeline, deps):
+        """Submit the jobs of this node after `deps`, returns what the next node has to wait for"""
+        raise NotImplementedError()
 
     @staticmethod
     def from_json(data):
+        data = dict(data)
+
         def make_jobs(data):
             return [JobNode.from_json(job) for job in data.pop("jobs")]
 
@@ -46,15 +150,75 @@ class Pipeline:
         # But it has a jobs id
         self.job_id = job_id
 
+        # filled while scheduling
+        self.ssh_steps: list[SshStep] = []
+        self.submitted: list[Dep] = []
+
     def output_dir(self, root=JOBRUNNER_WORKDIR):
         return os.path.join(root, self.name)
 
-    def schedule(self):
-        context = {
-            "output": [self.output_dir()]
-        }
+    def schedule(self, scheduler: Scheduler):
+        """Submit every job of the pipeline. On failure, cancel what was already submitted."""
+        # label the steps first, the jobs log under their label
+        for path, job in self.step_links():
+            job.step = "/".join(path)
 
-        self.definition.gen(context)
+        try:
+            self.definition.gen(scheduler, self, [])
+            scheduler.on_submitted(self)
+
+            # ssh steps are launched last, once the held jobs they have to release are known
+            for step in self.ssh_steps:
+                result = scheduler.submit_ssh({
+                    "cluster": step.cluster,
+                    "host": step.host,
+                    "script": step.script,
+                    "job_name": step.job_name,
+                    "jr_job_id": step.jr_job_id,
+                    "slurm_deps": step.slurm_deps,
+                    "ssh_deps": step.ssh_deps,
+                    "release": [f"{job_id}:{','.join(others)}" for job_id, others in step.release],
+                    "pipeline_step": step.step,
+                    "pipeline_log": step.log,
+                })
+                if not result.get("success"):
+                    raise RuntimeError(f"Failed to start {step.job_name}: {result.get('error')}")
+        except Exception:
+            by_cluster = {}
+            for dep in self.submitted:
+                by_cluster.setdefault(dep.cluster, []).append(dep.slurm_id)
+            for cluster, ids in by_cluster.items():
+                scheduler.cancel(cluster, ids)
+            raise
+
+    def step_links(self) -> list[tuple[tuple[str, ...], "Job"]]:
+        """Path of every job inside the pipeline folder, following the job tree.
+
+        Steps are prefixed by their position so `ls` shows them in order:
+
+            0.install
+            1.runs/0.runA
+            1.runs/1.runB
+            2.report
+        """
+        def label(node, index):
+            if isinstance(node, Job):
+                name = os.path.splitext(os.path.basename(node.script))[0]
+            else:
+                name = node.name
+            return f"{index}." + re.sub(r"[^A-Za-z0-9._-]", "_", name or "step")
+
+        def walk(node, prefix):
+            for i, child in enumerate(node.jobs):
+                path = prefix + (label(child, i),)
+                if isinstance(child, Job):
+                    yield path, child
+                else:
+                    yield from walk(child, path)
+
+        if isinstance(self.definition, Job):
+            return [((label(self.definition, 0),), self.definition)]
+        return list(walk(self.definition, ()))
 
     def rerun(self) -> Pipeline:
         # traverse the job definition and create a new one
@@ -70,33 +234,91 @@ class Pipeline:
 
 
 class Job(JobNode):
-    def __init__(self, script, profile, job_id=None, slurm_jobid=None):
+    def __init__(self, script, profile, job_id=None, slurm_jobid=None, **extra):
         self.script = script
         self.profile = profile
         self.job_id = job_id
         self.slurm_jobid = slurm_jobid
+        # set when scheduled
+        self.cluster = extra.get("cluster")
+        self.executor = extra.get("executor")
+        self.host = extra.get("host")
+        self.step = extra.get("step")
+        # labels of the steps it waits on, and whether it is held by an ssh step
+        self.after = extra.get("after") or []
+        self.held = extra.get("held", False)
+        # environment variables exported before the script runs
+        self.env = extra.get("env") or {}
 
     def output_dir(self, root=JOBRUNNER_WORKDIR):
         return os.path.join(root, self.job_id)
 
-    def gen(self, context, depends_event=AFTER_OK, depends_on=None):
-        sbatch_args = []
+    def gen(self, scheduler, pipeline, deps):
+        profile = scheduler.profile(self.profile)
+        self.cluster = profile["cluster"]
+        self.executor = profile.get("executor", "slurm")
 
-        if depends_on is not None:
-            sbatch_args.append(f"--dependency={depends_event}:{depends_on}")
+        for dep in deps:
+            if dep.cluster != self.cluster:
+                raise RuntimeError(
+                    f"{self.script} ({self.cluster}) cannot wait on a job of another cluster ({dep.cluster})"
+                )
 
-        # fetch resource profile
-        # ...
+        slurm_deps = [dep.slurm_id for dep in deps if dep.slurm_id is not None]
+        ssh_deps = [dep.step for dep in deps if dep.step is not None]
+        self.after = [dep.label for dep in deps]
+        self.held = bool(ssh_deps) and self.executor != "ssh"
 
-        # fetch script
-        # ...
+        log = scheduler.pipeline_log(self.cluster, pipeline.job_id)
+        script = _with_pipeline_env(scheduler.script(self.script), pipeline, self, log)
+        job_name = f"{pipeline.name}.{os.path.splitext(self.script)[0]}"
 
-        # Create the job folder locally and rsync it to remote
+        if self.executor == "ssh":
+            hosts = profile.get("hosts") or []
+            if not hosts:
+                raise RuntimeError(f"Profile {self.profile} has no hosts")
+            # spread the steps over the available nodes
+            self.host = hosts[len(pipeline.ssh_steps) % len(hosts)]
 
-        # Build the sbatch command
+            self.job_id, remote_dir = scheduler.reserve(self.cluster, job_name)
+            step = SshStep(
+                job=self,
+                cluster=self.cluster,
+                host=self.host,
+                script=script,
+                job_name=job_name,
+                jr_job_id=self.job_id,
+                remote_dir=remote_dir,
+                slurm_deps=slurm_deps,
+                ssh_deps=[s.remote_dir for s in ssh_deps],
+                step=self.step,
+                log=log,
+            )
+            pipeline.ssh_steps.append(step)
+            return [Dep(cluster=self.cluster, step=step, label=self.step)]
 
-        # Submit the job, get a slurm_id for dependencies if any
-        return self.slurm_jobid
+        result = scheduler.submit_slurm({
+            "cluster": self.cluster,
+            "script": script,
+            "job_name": job_name,
+            "sbatch_args": list(profile.get("sbatch_args", [])),
+            "dependency": [(AFTER_OK, job_id) for job_id in slurm_deps],
+            "hold": bool(ssh_deps),
+            "pipeline_step": self.step,
+            "pipeline_log": log,
+        })
+        if not result.get("success") or not result.get("job_id"):
+            raise RuntimeError(f"Failed to submit {job_name}: {result.get('error') or result.get('message')}")
+
+        self.job_id = result["jr_job_id"]
+        self.slurm_jobid = result["job_id"]
+
+        dep = Dep(cluster=self.cluster, slurm_id=self.slurm_jobid, label=self.step)
+        pipeline.submitted.append(dep)
+        for step in ssh_deps:
+            others = [s.remote_dir for s in ssh_deps if s is not step]
+            step.release.append((self.slurm_jobid, others))
+        return [dep]
 
     def __json__(self):
         return {
@@ -104,7 +326,14 @@ class Job(JobNode):
             "script": self.script,
             "profile": self.profile,
             "job_id": self.job_id,
-            "slurm_jobid": self.slurm_jobid
+            "slurm_jobid": self.slurm_jobid,
+            "cluster": self.cluster,
+            "executor": self.executor,
+            "host": self.host,
+            "step": self.step,
+            "after": self.after,
+            "held": self.held,
+            "env": self.env,
         }
 
 
@@ -117,13 +346,10 @@ class Sequential(JobNode):
     def output_dir(self, root):
         return os.path.join(root, self.name)
 
-    def gen(self, depends_on=None):
-        job_id = depends_on
-
+    def gen(self, scheduler, pipeline, deps):
         for job in self.jobs:
-            job_id = job.gen(depends_on=job_id)
-
-        return job_id
+            deps = job.gen(scheduler, pipeline, deps)
+        return deps
 
     def __json__(self):
         return {
@@ -143,12 +369,15 @@ class Parallel(JobNode):
     def output_dir(self, root):
         return os.path.join(root, self.name)
 
-    def gen(self, depends_on=None):
-        job_ids = []
-        for job in self.jobs:
-            job_ids.append(job.gen(depends_on=depends_on))
+    def gen(self, scheduler, pipeline, deps):
+        if not self.jobs:
+            return deps
 
-        return ':'.join(job_ids)
+        # the next node waits for all the branches
+        out = []
+        for job in self.jobs:
+            out.extend(job.gen(scheduler, pipeline, deps))
+        return out
 
     def __json__(self):
         return {

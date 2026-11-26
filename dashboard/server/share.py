@@ -123,7 +123,11 @@ def share_routes(bp, sqlexec):
                         return jsonify(cached)
 
         with sqlexec() as sess:
-            stmt = sql_direct_report([exec_id], profile=profile, drop_min_max=drop_min_max, more=more)
+            # The token authorizes exactly this exec, even if it is private.
+            stmt = sql_direct_report(
+                [exec_id], profile=profile, drop_min_max=drop_min_max, more=more,
+                allowed_private=[exec_id],
+            )
             cursor = sess.execute(stmt)
             results = cursor_to_json(cursor)
 

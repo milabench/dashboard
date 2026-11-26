@@ -181,14 +181,14 @@ class TestTemplateTracking:
     """
 
     def test_template_hash_matches_current_content(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(scheduled_mod, "SLURM_TEMPLATES", str(tmp_path))
+        monkeypatch.setattr(scheduled_mod.templates, "template_dirs", lambda: [str(tmp_path)])
         (tmp_path / "foo.sh").write_text("#!/bin/bash\necho hi\n")
 
         digest = scheduled_mod._template_hash("foo.sh")
         assert digest == hashlib.sha256(b"#!/bin/bash\necho hi\n").hexdigest()
 
     def test_template_hash_none_for_missing_file(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(scheduled_mod, "SLURM_TEMPLATES", str(tmp_path))
+        monkeypatch.setattr(scheduled_mod.templates, "template_dirs", lambda: [str(tmp_path)])
         assert scheduled_mod._template_hash("nope.sh") is None
 
     def test_job_outdated_false_when_no_source_template(self):
@@ -196,7 +196,7 @@ class TestTemplateTracking:
         assert scheduled_mod._job_outdated(job) == (False, False)
 
     def test_job_outdated_false_when_content_unchanged(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(scheduled_mod, "SLURM_TEMPLATES", str(tmp_path))
+        monkeypatch.setattr(scheduled_mod.templates, "template_dirs", lambda: [str(tmp_path)])
         (tmp_path / "foo.sh").write_text("v1")
         job = ScheduledJob(
             source_template="foo.sh",
@@ -205,7 +205,7 @@ class TestTemplateTracking:
         assert scheduled_mod._job_outdated(job) == (False, False)
 
     def test_job_outdated_true_after_template_edited(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(scheduled_mod, "SLURM_TEMPLATES", str(tmp_path))
+        monkeypatch.setattr(scheduled_mod.templates, "template_dirs", lambda: [str(tmp_path)])
         (tmp_path / "foo.sh").write_text("v1")
         job = ScheduledJob(
             source_template="foo.sh",
@@ -217,7 +217,7 @@ class TestTemplateTracking:
         assert scheduled_mod._job_outdated(job) == (True, False)
 
     def test_job_outdated_flags_missing_template_instead_of_outdated(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(scheduled_mod, "SLURM_TEMPLATES", str(tmp_path))
+        monkeypatch.setattr(scheduled_mod.templates, "template_dirs", lambda: [str(tmp_path)])
         job = ScheduledJob(source_template="gone.sh", source_template_hash="deadbeef")
         assert scheduled_mod._job_outdated(job) == (False, True)
 

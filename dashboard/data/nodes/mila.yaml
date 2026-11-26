@@ -153,6 +153,19 @@ nodes:
     - --exclusive
     - --export=ALL,MILABENCH_SIZER_AUTO=0
     - -w cn-l[001-092]
+  # 2 nodes x 2 GPUs: scripts/slurm/run_rankstore.sh (rank store + wandb on the megatron smoke). Not exclusive, no -w:
+  # a 92-node nodelist would make slurm allocate every node listed.
+  - name: 2x2xL40S-rankstore
+    slurm:
+    - --job-name=2x2xL40s_rankstore
+    - --nodes=2
+    - --ntasks=2
+    - --ntasks-per-node=1
+    - --gpus-per-task=l40s:2
+    - --cpus-per-task=16
+    - --mem=128G
+    - --time=1:30:00
+    - --export=ALL
 - name: H100
   gpu:
   - name: H100

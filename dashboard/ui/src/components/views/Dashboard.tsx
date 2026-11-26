@@ -36,6 +36,7 @@ import {
 } from '../../services/api';
 import type { SlurmJob, PersitedJobInfo, ApiError } from '../../services/types';
 import { usePageTitle } from '../../hooks/usePageTitle';
+import { AgentBadge } from './AgentActivityView';
 import { NO_JOB_ID, NO_JOB_STATE, NO_JR_JOB_ID } from '../../Constant';
 
 type DashboardViewProps = Record<string, never>;
@@ -378,7 +379,7 @@ export const DashboardView: React.FC<DashboardViewProps> = () => {
                                                             </Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
-                                                            <Text color="var(--color-text)">{job.name || 'N/A'}</Text>
+                                                            <Text color="var(--color-text)">{job.name || 'N/A'}<AgentBadge tag={job.agent} /></Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2}>
@@ -639,7 +640,7 @@ export const DashboardView: React.FC<DashboardViewProps> = () => {
                                                             </Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
-                                                            <Text color="var(--color-text)">{jobName}</Text>
+                                                            <Text color="var(--color-text)">{jobName}<AgentBadge tag={persistedJobInfo.agent} /></Text>
                                                         </Table.Cell>
                                                         <Table.Cell>
                                                             <HStack gap={2}>

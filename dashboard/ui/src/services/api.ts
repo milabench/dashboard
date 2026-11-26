@@ -1,5 +1,5 @@
 import axios, { AxiosError } from 'axios';
-import type { Execution, Pack, Metric, Summary, ApiError, Weight, SlurmJob, SlurmJobSubmitResponse, SlurmJobLogResponse, SlurmJobAccounting, SlurmJobDetail, SlurmClusterInfo, SlurmProfile, SlurmClusterStatus, PersitedJobInfo, PushZipResponse, PushFolderResponse, SlurmJobStatusResponse, EarlySyncResponse, MetalHost, MetalJobSubmitResponse, RunGroup, SavedQuery, SavedQueryPayload, PipelineTemplatePayload, FastReportRow } from './types';
+import type { Execution, Pack, Metric, Summary, ApiError, Weight, SlurmJob, SlurmJobSubmitResponse, SlurmJobLogResponse, SlurmJobAccounting, SlurmJobDetail, SlurmClusterInfo, SlurmProfile, SlurmClusterStatus, PersitedJobInfo, PushZipResponse, PushFolderResponse, SlurmJobStatusResponse, EarlySyncResponse, MetalHost, MetalJobSubmitResponse, RunGroup, SavedQuery, SavedQueryPayload, PipelineTemplatePayload, PipelineRunResponse, PipelineRunSummary, PipelineRunStatus, FastReportRow } from './types';
 import { meltPivotRows } from '../utils/pivotToChartData';
 import {
     parsePivotFieldsFromSearchParams,
@@ -1616,9 +1616,48 @@ export const savePipelineToFile = async (pipelineData: PipelineTemplatePayload):
     }
 };
 
+export const runPipelineTemplate = async (name: string): Promise<PipelineRunResponse> => {
+    try {
+        // Returns right away, the jobs are submitted in the background (see getPipelineRunStatus)
+        const response = await api.post(`/slurm/pipeline/run/${encodeURIComponent(name)}`, { context: {} });
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getPipelineRuns = async (): Promise<PipelineRunSummary[]> => {
+    try {
+        const response = await api.get('/slurm/pipeline/runs');
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+export const getPipelineRunStatus = async (runId: string): Promise<PipelineRunStatus> => {
+    try {
+        // one ssh call per cluster of the run
+        const response = await api.get(`/slurm/pipeline/runs/${encodeURIComponent(runId)}`, { timeout: 60000 });
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
 export const loadPipelineFromFile = async (name: string): Promise<Record<string, unknown>> => {
     try {
         const response = await api.get(`/slurm/pipeline/template/load/${name}`);
+        return response.data;
+    } catch (error) {
+        return handleError(error);
+    }
+};
+
+/** Status of a pipeline step that runs over ssh (data mover): it has no slurm job id */
+export const getSshJobStatus = async (jrJobId: string): Promise<SlurmJobStatusResponse> => {
+    try {
+        const response = await api.get(`/slurm/jobs/${jrJobId}/ssh/status`, { timeout: 30000 });
         return response.data;
     } catch (error) {
         return handleError(error);
@@ -2264,4 +2303,29 @@ export interface RelatedRunGroup {
 export const getRelatedRunGroups = async (groupId: number, strategy: string): Promise<RelatedRunGroup[]> => {
     const response = await api.get(`/run-groups/${groupId}/related`, { params: { strategy } });
     return response.data;
+};
+// ── Agents (MCP server) ─────────────────────────────────────────────
+
+import type { AgentEvent, AgentSession } from './types';
+
+export const getAgentSessions = async (): Promise<AgentSession[]> => {
+    try {
+        const response = await api.get('/slurm/agent/sessions');
+        return response.data;
+    } catch (error) { return handleError(error); }
+};
+
+export const getAgentActivity = async (
+    params: { session?: string; writes?: boolean; limit?: number } = {},
+): Promise<AgentEvent[]> => {
+    try {
+        const response = await api.get('/slurm/agent/activity', {
+            params: {
+                session: params.session || undefined,
+                writes: params.writes ? 1 : undefined,
+                limit: params.limit ?? 500,
+            },
+        });
+        return response.data;
+    } catch (error) { return handleError(error); }
 };

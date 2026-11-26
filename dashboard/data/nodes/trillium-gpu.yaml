@@ -16,6 +16,7 @@
 # Only 1 GPU or multiples of 4 can be requested, no MIG. Cores and memory are fixed by the request, full nodes still ask for all of them:
 # 1 GPU = 24 cores + 188GiB, a whole node = 96 cores + 755GiB
 account: null        # TODO: slurm account (def-<pi> / rrg-<pi>)
+# The partitions default to 15 min (max 24h): every chunk sets --time
 nodes:
 - name: h100
   count: 63
@@ -32,6 +33,7 @@ nodes:
     - --nodes=1
     - --ntasks=1
     - --gpus-per-node=1
+    - --time=1-00:00:00
     cpu: 24
     ram: 187
     gpu: 1
@@ -42,6 +44,7 @@ nodes:
     - --cpus-per-task=96
     - --mem=0
     - --gpus-per-node=4
+    - --time=1-00:00:00
     cpu: 96
     ram: 749
     gpu: 4
@@ -95,6 +98,7 @@ nodes:
     - --nodes=1
     - --ntasks=1
     - --gpus=h200:1
+    - --time=1-00:00:00
     cpu: 24
     ram: 374
     gpu: 1
@@ -105,10 +109,14 @@ nodes:
     - --cpus-per-task=96
     - --mem=0
     - --gpus-per-node=h200:4
+    - --time=1-00:00:00
     cpu: 96
     ram: 1498
     gpu: 4
 - name: b200
+  # All B200 nodes are reserved (b200: scinet account only). Our access is the
+  # b200-friendly-users reservation, which ends 2026-12-03T16:50: update the chunks after that.
+  # qos=bump is only allowed on the rrg-bengioy-ad account (def-* accounts: normal only).
   count: 52
   cpu: 96
   ram: 2000
@@ -120,28 +128,72 @@ nodes:
   chunks:
   - name: 1-gpu
     slurm:
+    - --reservation=b200-friendly-users
+    - --account=rrg-bengioy-ad
+    - --qos=bump
     - --nodes=1
     - --ntasks=1
-    - --gpus=b200:1
+    - --gpus-per-node=1
+    - --time=1-00:00:00
     cpu: 12
     ram: 250
     gpu: 1
   - name: 4-gpu
     slurm:
+    - --reservation=b200-friendly-users
+    - --account=rrg-bengioy-ad
+    - --qos=bump
     - --nodes=1
     - --ntasks=1
     - --gpus-per-node=b200:4
+    - --time=1-00:00:00
     cpu: 48
     ram: 1000
     gpu: 4
   - name: 8-gpu
     slurm:
+    - --reservation=b200-friendly-users
+    - --account=rrg-bengioy-ad
+    - --qos=bump
     - --nodes=1
     - --ntasks=1
     - --cpus-per-task=96
     - --mem=0
     - --gpus-per-node=b200:8
+    - --time=1-00:00:00
     cpu: 96
     ram: 2000
     gpu: 8
+  - name: 2x8-gpu
+    # 2 whole nodes, for the multi node benchmarks (num_machines: 2). One task per node: milabench
+    # runs on the first one and starts the workers of the other with srun.
+    slurm:
+    - --reservation=b200-friendly-users
+    - --account=rrg-bengioy-ad
+    - --qos=bump
+    - --nodes=2
+    - --ntasks-per-node=1
+    - --cpus-per-task=96
+    - --mem=0
+    - --gpus-per-node=b200:8
+    - --time=1-00:00:00
+    cpu: 192
+    ram: 4000
+    gpu: 16
+- name: datamover
+  # Data mover / copy nodes (tri-dm1..4), shared by the CPU and GPU sub-clusters. Not managed by
+  # Slurm: internet access and the same filesystems, use them for install / prepare steps
+  # (downloads, pip install, dataset prep). Jobs that depend on such a step are submitted with
+  # --hold and released when it succeeds.
+  # They are on the CPU cluster's Slurm (trillium), not the GPU one (grillium), and the login node
+  # cannot ssh to them (MFA): the dashboard starts the step on them itself, see ssh_runner.sh.
+  count: 4
+  internet: true
+  chunks:
+  - name: datamover
+    executor: ssh
+    # ssh aliases of the DASHBOARD machine (~/.ssh/config, with ControlMaster so the MFA
+    # is done once). Add tri-dm2..4 here once they have an entry.
+    hosts:
+    - tri-dm1
 max_time: 1-00:00:00

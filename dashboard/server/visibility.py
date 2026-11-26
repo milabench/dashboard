@@ -25,6 +25,22 @@ def public_exec_filter():
     return sqlalchemy.and_(Exec.visibility == VISIBILITY_PUBLIC, Exec.invalidated.is_(False))
 
 
+def visible_exec_clause(visibility=VISIBILITY_PUBLIC, allowed_private=()):
+    """SQLAlchemy clause: ``Exec.visibility == visibility``, plus an explicit
+    bypass for ``allowed_private`` exec ids.
+
+    The visibility filter is always applied; ``allowed_private`` only adds
+    the specific runs the caller has already authorized (e.g. resolved from
+    a share token), so a private run that was not shared can never leak
+    through this clause.
+    """
+    clause = Exec.visibility == visibility
+    allowed = [int(x) for x in allowed_private or ()]
+    if allowed:
+        clause = sqlalchemy.or_(clause, Exec._id.in_(allowed))
+    return clause
+
+
 def valid_pack_filter():
     """SQLAlchemy filter clause: non-invalidated packs only.
 

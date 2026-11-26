@@ -776,14 +776,14 @@ def view_server(config):
     # html routes
     #
 
-    def fetch_data_type(client, run_id, profile="default"):
+    def fetch_data_type(client, run_id, profile="default", allowed_private=()):
         if isinstance(run_id, str):
             return fetch_data(client, run_id, profile=profile)
         else:
-            return fetch_data_by_id(client, run_id, profile=profile)
+            return fetch_data_by_id(client, run_id, profile=profile, allowed_private=allowed_private)
 
-    def report(run_id, profile="default"):
-        df_post = fetch_data_type(database.engine, run_id, profile=profile)
+    def report(run_id, profile="default", allowed_private=()):
+        df_post = fetch_data_type(database.engine, run_id, profile=profile, allowed_private=allowed_private)
 
         names = list(df_post["run"].unique())
 
@@ -831,7 +831,8 @@ def view_server(config):
                 return jsonify({"error": "Not found"}), 404
             run_id = exec_row._id
 
-        return report(run_id, profile=profile)
+        # The token authorizes exactly this run, even if it is private.
+        return report(run_id, profile=profile, allowed_private=[run_id])
 
     @public_bp.route('/html/exec/<int:exec_id>/packs/<pack_id>/metrics')
     def html_pack_metrics(exec_id, pack_id):
@@ -1281,6 +1282,17 @@ def view_server(config):
 
 def main():
     app, socketio = view_server({})
+
+    # Agents: the MCP server of the slurm integration (dashboard/mcp_server.py), dev mode only
+    if "dev" in app.blueprints:
+        try:
+            from ..mcp_server import serve_in_background
+            serve_in_background(app)
+        except ImportError as exc:
+            print(f"[mcp] MCP server not started, pip install -e '.[mcp]': {exc}")
+        except Exception as exc:
+            print(f"[mcp] MCP server not started: {exc!r}")
+
     return app
 
 

@@ -10,8 +10,8 @@ CLUSTERS = os.path.join(REPOSITORY, "config", "clusters", "clusters.yml")
 
 # Repo templates
 SLURM_PROFILES = os.path.join(REPOSITORY, 'config', 'clusters', 'slurm.yaml')
-SLURM_TEMPLATES = os.path.join(REPOSITORY, 'scripts', 'slurm')
-PIPELINE_DEF = os.path.join(REPOSITORY, 'scripts', 'pipeline')
+# slurm/<cluster>/: the slurm scripts and pipelines of the dashboard (see templates.py)
+SLURM_CLUSTER_SCRIPTS = os.path.join(ROOT, 'slurm')
 
 JOBRUNNER_WORKDIR = "scratch/jobrunner"
 JOBRUNNER_LOCAL_CACHE = os.path.abspath(os.path.join(ROOT, 'data'))

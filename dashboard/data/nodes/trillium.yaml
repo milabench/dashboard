@@ -48,4 +48,20 @@ nodes:
     - --time=0:30:00
     cpu: 384
     ram: 1510
+- name: datamover
+  # Data mover / copy nodes (tri-dm1..4), shared by the CPU and GPU sub-clusters. Not managed by
+  # Slurm: internet access and the same filesystems, use them for install / prepare steps
+  # (downloads, pip install, dataset prep). Jobs that depend on such a step are submitted with
+  # --hold and released when it succeeds.
+  # They are on the CPU cluster's Slurm (trillium), not the GPU one (grillium), and the login node
+  # cannot ssh to them (MFA): the dashboard starts the step on them itself, see ssh_runner.sh.
+  count: 4
+  internet: true
+  chunks:
+  - name: datamover
+    executor: ssh
+    # ssh aliases of the DASHBOARD machine (~/.ssh/config, with ControlMaster so the MFA
+    # is done once). Add tri-dm2..4 here once they have an entry.
+    hosts:
+    - tri-dm1
 max_time: 1-00:00:00

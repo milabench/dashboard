@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Box, Spinner, VStack, Text } from '@chakra-ui/react';
 import { JobSubmissionForm } from './JobSubmit';
@@ -12,7 +12,6 @@ import {
 
 export const JobSubmitView: React.FC = () => {
     const navigate = useNavigate();
-    const [searchParams] = useSearchParams();
 
     const { data: templateNames } = useQuery<string[]>({
         queryKey: ['slurm-templates'],
@@ -25,6 +24,8 @@ export const JobSubmitView: React.FC = () => {
         queryKey: ['slurm-profiles'],
         queryFn: getSlurmProfiles,
         refetchOnWindowFocus: false,
+        // ssh profiles (data movers) only run as pipeline steps
+        select: (ps) => ps.filter((p) => p.executor !== 'ssh'),
         staleTime: 300000,
     });
 
@@ -41,19 +42,6 @@ export const JobSubmitView: React.FC = () => {
         refetchOnWindowFocus: false,
         staleTime: 600000,
     });
-
-    const initialData = useMemo(() => {
-        const template = searchParams.get('template');
-        const jobName = searchParams.get('job_name');
-
-        if (template || jobName) {
-            return {
-                job_name: jobName || '',
-                script: '',
-            };
-        }
-        return undefined;
-    }, [searchParams]);
 
     if (!profiles) {
         return (
@@ -73,7 +61,7 @@ export const JobSubmitView: React.FC = () => {
             clusters={clusters || []}
             activeJobs={activeJobs || []}
             onClose={() => navigate('/jobs')}
-            initialData={initialData}
+            syncUrl
         />
     );
 };

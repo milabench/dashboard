@@ -53,7 +53,7 @@ trillium:
   nodes: nodes/trillium.yaml
 
 trillium-gpu:
-  ssh: trillium-gpu
+  ssh: gpu-trillium          # ~/.ssh/config host alias
   login: trillium-gpu.alliancecan.ca
   remote_folder: /home/delaunay/links/scratch/jobrunner
   local_folder: .
@@ -68,3 +68,13 @@ nibi:
   # compute nodes have full internet access
   proxy: false
   nodes: nodes/nibi.yaml
+
+lynx:
+  ssh: lynx
+  login: lynx1.lynx.stacc.site
+  remote_folder: ~/myscratch/jobrunner   # = $SCRATCH/jobrunner, temporary: $SCRATCH overridden in ~/.bashrc on lynx
+  local_folder: .
+  # compute nodes have no internet; the lynx scripts run fully offline (everything is installed /
+  # prepared on the login node), so no SOCKS tunnel to the login node
+  proxy: false
+  nodes: nodes/lynx.yaml

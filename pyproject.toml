@@ -12,3 +12,4 @@ build-backend = "setuptools.build_meta"
 
 [project.scripts]
 "dashboard" = "dashboard.cli:main_force"
+"milabench-mcp" = "dashboard.mcp_server:main"

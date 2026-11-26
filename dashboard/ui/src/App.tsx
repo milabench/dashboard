@@ -25,6 +25,7 @@ import { JobSubmitView } from './components/views/JobSubmitView';
 import { JobDetailsView } from './components/views/JobDetails';
 import { JobLogsView } from './components/views/JobLogs';
 import { PipelinesView } from './components/views/PipelinesView';
+import { AgentActivityView } from './components/views/AgentActivityView';
 import { RealtimeMetricsView } from './components/views/RealtimeMetricsView';
 import { DatafileView } from './components/views/DatafileView';
 import { TimelineDevView } from './components/views/TimelineDevView';
@@ -78,6 +79,7 @@ function App() {
                 <Route path="/jobrunner/:slurmJobId/:jrJobId" element={<JobDetailsView />} />
                 <Route path="/joblogs/:slurmJobId/:jrJobId" element={<JobLogsView />} />
                 <Route path="/pipelines" element={<PipelinesView />} />
+                <Route path="/agent" element={<AgentActivityView />} />
                 <Route path="/realtime" element={<RealtimeMetricsView />} />
                 <Route path="/datafile" element={<DatafileView />} />
                 <Route path="/datafile/vega" element={<VegaPlotBuilderView />} />

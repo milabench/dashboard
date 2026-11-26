@@ -14,7 +14,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
 from ..database.scheduled_job import ScheduledJob, ScheduledJobRun
-from .constant import SLURM_TEMPLATES
+from . import templates
 from .slurm import safe_path
 
 log = logging.getLogger("scheduled_jobs")
@@ -39,10 +39,10 @@ def _compute_next_run(cron_expr: str, base_time: datetime | None = None) -> date
 def _template_content(name: str) -> str | None:
     """Current content of a scripts/slurm template, or None if it's gone."""
     try:
-        path = safe_path(SLURM_TEMPLATES, name)
+        path = templates.find_template(name)
     except Exception:
         return None
-    if not os.path.isfile(path):
+    if path is None:
         return None
     with open(path, "r") as fp:
         return fp.read()

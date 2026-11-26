@@ -220,6 +220,9 @@ def _parse_file(path: Path) -> tuple[list, int, int]:
             continue
 
         for obs in config.get("observations") or []:
+            # OOM markers ({batch_size, oom: true}) only bound the sizer: no measurement to show
+            if obs.get("oom"):
+                continue
             observed_at = None
             raw_time = obs.get("time")
             if raw_time is not None:

@@ -122,6 +122,8 @@ export interface Weight {
 export interface SlurmJob {
     job_id: string | null;
     jr_job_id?: string | null;
+    /** Submitted by an agent through the MCP server */
+    agent?: AgentTag | null;
     created_at?: string;
     partition?: string;
     name?: string;
@@ -357,6 +359,8 @@ export interface PersitedJobInfo {
     freshness: number;
     info: SlurmJob;
     acc: SlurmJobAccounting;
+    /** Submitted by an agent through the MCP server */
+    agent?: AgentTag | null;
 }
 
 export interface SlurmPartition {
@@ -409,6 +413,9 @@ export interface SlurmProfile {
         // sbatch arguments without a form field (--gpus, --tmp, ...)
         extra?: string[];
     };
+    // "slurm" (sbatch) or "ssh" (runs over ssh on one of `hosts`, outside of Slurm, e.g. data mover nodes)
+    executor?: 'slurm' | 'ssh';
+    hosts?: string[];
 }
 
 export interface SlurmProfileSaveRequest {
@@ -421,9 +428,55 @@ export interface SlurmProfileSaveRequest {
 export interface PipelineJob {
     type: 'job';
     script: string;
+    // "<cluster>/<profile name>", profile names repeat between clusters
     profile: string;
+    // environment variables exported before the script runs (same script, other settings)
+    env?: Record<string, string>;
     job_id?: string;
     slurm_jobid?: string;
+    // set once the pipeline is submitted
+    cluster?: string;
+    executor?: 'slurm' | 'ssh';
+    host?: string;
+}
+
+/** Response of a pipeline run: submitted in the background, follow it with its run id */
+export interface PipelineRunResponse {
+    success: boolean;
+    run_id: string;
+    name: string;
+}
+
+/** submitting: the jobs are being submitted; failed: the submission failed (nothing runs) */
+export type PipelineSubmissionStatus = 'submitting' | 'submitted' | 'failed';
+
+/** A pipeline run in the list of runs */
+export interface PipelineRunSummary {
+    run_id: string;
+    name: string;
+    started: number;
+    status: PipelineSubmissionStatus;
+    error?: string | null;
+}
+
+/** A step of a run with its current state (sacct/squeue state, HELD, or the ssh step state) */
+export interface PipelineRunStep extends PipelineJob {
+    step?: string;
+    after?: string[];
+    held?: boolean;
+    state?: string;
+}
+
+/** Progress of a run */
+export interface PipelineRunStatus {
+    run_id: string;
+    name?: string | null;
+    status: PipelineSubmissionStatus;
+    error?: string | null;
+    // once submitted
+    state?: 'running' | 'failing' | 'failed' | 'completed' | 'unknown';
+    steps?: PipelineRunStep[];
+    log?: string;
 }
 
 export interface PipelineSequential {
@@ -633,4 +686,52 @@ export interface RunGroup {
     created_at: string | null;
     updated_at: string | null;
     member_count?: number;
+}
+
+// ── Agents (MCP server) ─────────────────────────────────────────────
+
+export interface AgentTag {
+    session: string;
+    agent: string;
+    tool?: string | null;
+    reason?: string | null;
+    job_id?: string | null;
+    ts?: number;
+}
+
+export interface AgentEvent {
+    id: string;
+    ts: number;
+    session: string;
+    agent: string;
+    kind: 'call' | 'note';
+    tool?: string | null;
+    reason?: string | null;
+    // call
+    method?: string;
+    path?: string;
+    request?: Record<string, unknown> | null;
+    status?: number;
+    ok?: boolean;
+    write?: boolean;
+    result?: Record<string, unknown> | null;
+    duration_ms?: number;
+    // note
+    level?: 'plan' | 'progress' | 'finding' | 'question' | 'warning' | 'info';
+    message?: string;
+    jobs?: string[];
+}
+
+export interface AgentSession {
+    session: string;
+    agent: string;
+    started: number;
+    last: number;
+    calls: number;
+    writes: number;
+    errors: number;
+    notes: number;
+    jobs: { jr_job_id: string; job_id: string | null }[];
+    pipelines: string[];
+    last_note: string | null;
 }

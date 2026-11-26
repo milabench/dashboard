@@ -14,6 +14,7 @@ import tempfile
 import os
 import yaml
 import uuid
+from datetime import datetime
 from functools import wraps
 import traceback
 import time
@@ -24,8 +25,10 @@ from cantilever.core.timer import timeit
 from flask import request, jsonify, send_file, g
 
 from .constant import *
-from .pipeline import Pipeline, JobNode, Sequential, Parallel
+from .pipeline import Pipeline, JobNode, Sequential, Parallel, Scheduler
+from . import templates
 from .secrets import create_default_store, resolve_secrets, mask_value
+from .agent import agent_routes, read_tag as read_agent_tag
 
 
 #
@@ -144,13 +147,53 @@ def _job_cluster(jr_job_id):
     return None
 
 
-def _clusters_in_use():
+# final states of the ssh steps (meta/state written by their runner)
+_SSH_FINAL_STATES = ("COMPLETED", "FAILED", "DEPENDENCY_FAILED")
+
+# a slurm job folder without job id is a submission in progress, or one that failed
+_SUBMISSION_GRACE = 24 * 3600
+
+
+def _is_job_settled(job_dir, jr_job_id):
+    """True when the job is over according to its local copy: nothing left to poll on its cluster"""
+    meta = os.path.join(job_dir, "meta")
+
+    # ssh step of a pipeline
+    if os.path.exists(os.path.join(meta, "executor.txt")):
+        try:
+            with open(os.path.join(meta, "state")) as fp:
+                return fp.read().strip() in _SSH_FINAL_STATES
+        except OSError:
+            return False
+
+    try:
+        with open(os.path.join(meta, "acc.json")) as fp:
+            acc = json.load(fp)
+        # accounting of another job (copied by a rerun): it says nothing about this one
+        if _belongs_to_job(jr_job_id, acc):
+            return is_acc_terminal(acc)
+    except (OSError, ValueError):
+        pass
+
+    if os.path.exists(os.path.join(meta, "job_id.txt")):
+        # submitted, accounting not fetched yet
+        return False
+
+    try:
+        return time.time() - os.path.getmtime(job_dir) > _SUBMISSION_GRACE
+    except OSError:
+        return True
+
+
+def _clusters_in_use(active_only=True):
     """Clusters that have jobs, so we do not ssh into clusters that were never used.
+
+    active_only: only the clusters with a job that is not over. The job folders are kept
+    locally forever, without it a cluster used once is polled forever.
 
     Jobs saved before multi cluster support have no cluster file and belong to mila.
     """
     names = set()
-    legacy = False
 
     for root in _local_roots():
         try:
@@ -159,13 +202,22 @@ def _clusters_in_use():
             continue
 
         for item in items:
+            job_dir = os.path.join(root, item)
             try:
-                with open(os.path.join(root, item, "meta", "cluster.txt")) as fp:
-                    names.add(fp.read().strip())
+                with open(os.path.join(job_dir, "meta", "cluster.txt")) as fp:
+                    name = fp.read().strip()
             except OSError:
-                legacy = True
+                name = "mila"
 
-    if legacy or not names:
+            if name in names:
+                continue
+
+            if active_only and _is_job_settled(job_dir, item):
+                continue
+
+            names.add(name)
+
+    if not names:
         names.add("mila")
 
     return [_registered_clusters[n] for n in sorted(names) if n in _registered_clusters]
@@ -332,6 +384,24 @@ def remove_job_from_remote(jr_job_id):
 
     cmd = f"'rm -rf {_remote_folder()}/{jr_job_id}'"
     remote_command(_ssh_host(), cmd, timeout=30)
+
+
+def _rsync_job_before_removal(jr_job_id, timeout=300):
+    """Copy a finished job's folder one last time; True only if rsync fully succeeded.
+
+    The full rsync of the bookkeeping has a short timeout and ignores rsync errors, and a job can
+    finish after it ran: without this the end of the logs is lost when the folder is deleted.
+    """
+    rsync_cmd = ["rsync", "-az", f"{_ssh_host()}:{_remote_folder()}/{jr_job_id}", f"{_local_folder()}"]
+    try:
+        result = subprocess.run(rsync_cmd, capture_output=True, text=True, timeout=timeout, shell=False)
+    except subprocess.TimeoutExpired:
+        print(f"{' '.join(rsync_cmd)} timed out after {timeout} s, keeping the remote folder")
+        return False
+    if result.returncode != 0:
+        print(f"{' '.join(rsync_cmd)} failed ({result.returncode}), keeping the remote folder: {result.stderr.strip()}")
+        return False
+    return True
 
 
 
@@ -512,10 +582,24 @@ def parse_comment(comment, results=None):
 
 
 def book_keeping():
-    """Run the bookkeeping of every cluster that has jobs"""
-    for cluster in _clusters_in_use():
+    """Run the bookkeeping of every cluster that has jobs.
+
+    A cluster whose jobs are all over is visited until its remote folder is cleaned up
+    (last rsync of the finished jobs, then removal), then left alone until it has a new job.
+    """
+    active = {c.name for c in _clusters_in_use()}
+
+    for cluster in _clusters_in_use(active_only=False):
         with use_cluster(cluster):
-            _book_keeping()
+            with system_file(None, f"bookkeeping_{cluster.name}.json", {"remaining": None}) as state:
+                if state is False:
+                    continue
+
+                if cluster.name not in active and state.get("remaining") == 0:
+                    print(f"BOOK KEEPING {cluster.name}: nothing left, skipped")
+                    continue
+
+                state["remaining"] = _book_keeping()
 
 
 def _book_keeping():
@@ -526,33 +610,66 @@ def _book_keeping():
     - Fetch sacct data for the finished jobs, save that data locally
     - Delete finished jobs on remote
 
+    Returns the number of job folders of this cluster left on the remote, None if unknown
     """
-    print("BOOK KEEPING")
+    print(f"BOOK KEEPING {_cluster.get().name}")
     try:
         if rsync_jobrunner_folder(force=True) == 0:
             #
-            results = remote_command(_ssh_host(), f"'ls -1 {_remote_folder()}'", timeout=30)
-            all_jobs = results["stdout"].split('\n')
+            # "<folder> <state of the ssh step>": the ssh steps of a pipeline (data mover) are not
+            # slurm jobs, squeue does not know them; they are active until their state is final
+            listing = (
+                f"cd {_remote_folder()} && for d in *; do [ -e \"$d\" ] || continue; "
+                "s=-; [ -e \"$d/runner.sh\" ] && s=$(cat \"$d/meta/state\" 2>/dev/null || echo STARTING); "
+                "echo \"$d $s\"; done"
+            )
+            results = remote_command(_ssh_host(), shlex.quote(listing), timeout=30)
+            if not results['success']:
+                return None
 
             active_jobs = get_active_jobs()
             if "error" in active_jobs:
-                return 
-                
+                return None
+
+            remaining = 0
+
             active_jr_job_id = [
                 parse_comment(job["comment"]).get("jr_job_id", None) for job in active_jobs
             ]
 
-            for job in all_jobs:
-                if job == "":
+            for line in results["stdout"].split('\n'):
+                if line.strip() == "":
                     continue
+                job, _, ssh_state = line.rpartition(" ")
 
                 if job in active_jr_job_id:
+                    remaining += 1
+                    continue
+
+                # Clusters can share a remote folder (trillium / trillium-gpu: same scratch, two
+                # slurm): a job of the other cluster is not in our squeue, never delete it.
+                # Legacy jobs have no cluster file and belong to mila.
+                owner = _job_cluster(job)
+                owner_name = owner.name if owner is not None else "mila"
+                if owner_name != _cluster.get().name:
+                    continue
+
+                # ssh step still waiting or running (or just submitted)
+                if ssh_state not in ("-", "COMPLETED", "FAILED", "DEPENDENCY_FAILED"):
+                    remaining += 1
+                    continue
+
+                # never delete what we do not have a complete local copy of
+                if not _rsync_job_before_removal(job):
+                    remaining += 1
                     continue
 
                 remove_job_from_remote(job)
+            return remaining
     except Exception:
         traceback.print_exc()
         clean_remote()
+    return None
 
 
 
@@ -721,7 +838,7 @@ def _cluster_chunk_profiles():
                 # "--key value" -> "--key=value" so the arguments parse like the others
                 args = [
                     "=".join(a.split(None, 1)) if a.startswith('--') and ' ' in a else a
-                    for a in chunk['slurm']
+                    for a in chunk.get('slurm', [])
                 ]
                 profiles.append({
                     'name': chunk['name'],
@@ -730,8 +847,90 @@ def _cluster_chunk_profiles():
                     'description': description,
                     'sbatch_args': args,
                     'parsed_args': _parse_sbatch_args(args),
+                    # "slurm" (sbatch) or "ssh" (run over ssh on one of `hosts`, outside of slurm)
+                    'executor': chunk.get('executor', 'slurm'),
+                    'hosts': chunk.get('hosts', []),
                 })
     return profiles
+
+
+def _all_profiles():
+    """Profiles of the cluster node definitions followed by the ones of slurm.yaml"""
+    profiles = _cluster_chunk_profiles()
+    chunk_names = {p['name'] for p in profiles}
+
+    try:
+        with open(SLURM_PROFILES, 'r') as f:
+            configs = yaml.safe_load(f) or {}
+    except FileNotFoundError:
+        configs = {}
+
+    for profile_name, profile_data in configs.items():
+        # Already ported to the node definitions of a cluster
+        if profile_name in chunk_names:
+            continue
+
+        # Support both formats:
+        #   old: profile_name: [args...]
+        #   new: profile_name: { cluster: "name", args: [args...] }
+        if isinstance(profile_data, dict):
+            sbatch_args = profile_data.get('args', [])
+            cluster = profile_data.get('cluster', 'mila')
+        else:
+            sbatch_args = profile_data
+            cluster = 'mila'
+
+        profiles.append({
+            'name': profile_name,
+            'cluster': cluster,
+            'sbatch_args': sbatch_args,
+            'parsed_args': _parse_sbatch_args(sbatch_args),
+            'executor': 'slurm',
+            'hosts': [],
+        })
+    return profiles
+
+
+# ssh steps of a pipeline (data mover, not slurm jobs): their runner state as a slurm state,
+# so the job views can show them like the other jobs
+_SSH_STATE_AS_SLURM = {
+    "PENDING": "PENDING",
+    "STARTING": "PENDING",
+    "RUNNING": "RUNNING",
+    "COMPLETED": "COMPLETED",
+    "FAILED": "FAILED",
+    # a step it waited on failed: it never ran
+    "DEPENDENCY_FAILED": "CANCELLED",
+}
+
+
+def _ssh_state_as_slurm(state):
+    return _SSH_STATE_AS_SLURM.get((state or "").strip(), "PENDING")
+
+
+def _ssh_step_info(dir_path):
+    """Job info of an ssh step from its (synced) job folder, None for slurm jobs"""
+    meta = os.path.join(dir_path, "meta")
+    try:
+        with open(os.path.join(meta, "executor.txt")) as fp:
+            executor = fp.read().strip()
+    except OSError:
+        return None
+
+    state = None
+    try:
+        with open(os.path.join(meta, "state")) as fp:
+            state = fp.read().strip()
+    except OSError:
+        pass
+
+    return {
+        "name": os.path.basename(dir_path),
+        "job_state": [_ssh_state_as_slurm(state)],
+        "ssh_state": state or "STARTING",
+        "partition": executor,          # "ssh <host>"
+        "executor": "ssh",
+    }
 
 
 def remote_command(host, command, timeout=5):
@@ -852,6 +1051,20 @@ def _make_prologue(jr_job_id, remote_dir, user_prologue=""):
     )
 
 
+def _pipeline_epilogue(step, log):
+    """Appended to the epilogue of the slurm steps of a pipeline: log the end of the job in the
+    pipeline log, with the end of stderr when it failed. Runs on the login node, in the job folder."""
+    return f"""
+# --- jobrunner pipeline log ---
+__jr_log="$(eval echo {log})"
+mkdir -p "$(dirname "$__jr_log")"
+echo "$(date -Is) [{step}] slurm $JR_SLURM_JOB_ID ended with exit code $JR_EXIT_CODE" >> "$__jr_log"
+if [ "$JR_EXIT_CODE" != "0" ]; then
+    tail -n 20 log.stderr 2>/dev/null | sed 's/^/    | /' >> "$__jr_log"
+fi
+"""
+
+
 def _make_epilogue(jr_job_id, remote_dir, user_epilogue=""):
     """Script run on the login node, triggered from the compute node when the job ends."""
     return _render_script(
@@ -922,9 +1135,15 @@ def slurm_integration(app, bp, cache, database):
                     sbatch_args.append(f"--export={export_val}")
                 if (nodelist := data.get('nodelist')) is not None:
                     sbatch_args.append(f"-w {nodelist}")
-                if (dependencies := data.get('dependency')) is not None:
-                    dep = [f"{event}:{job_id}" for event, job_id in dependencies]
-                    sbatch_args.append(f"--dependency={','.join(dep)}")
+
+            # Dependencies apply to profile arguments as well (pipelines)
+            if dependencies := data.get('dependency'):
+                dep = [f"{event}:{job_id}" for event, job_id in dependencies]
+                sbatch_args = [a for a in sbatch_args if not a.startswith('--dependency')]
+                sbatch_args.append(f"--dependency={','.join(dep)}")
+            # Held until released by the step it waits on (ssh step of a pipeline)
+            if data.get('hold'):
+                sbatch_args.append('--hold')
 
             sbatch_args.extend([
                 f"--job-name={job_name}",
@@ -940,6 +1159,9 @@ def slurm_integration(app, bp, cache, database):
                 epilogue = resolve_secrets(data.get('epilogue') or _default_script('epilogue.sh'), app.secret_store)
             except ValueError as e:
                 return {'error': str(e)}
+
+            if data.get('pipeline_log'):
+                epilogue += _pipeline_epilogue(data.get('pipeline_step', ''), data['pipeline_log'])
 
             resolved_script = _inject_epilogue_hook(
                 resolved_script, remote_dir, cluster_ctx.login_host,
@@ -991,6 +1213,111 @@ def slurm_integration(app, bp, cache, database):
             _cluster.reset(token)
 
     app._do_slurm_submit = _do_slurm_submit
+
+    def _do_ssh_submit(data: dict) -> dict:
+        """Run a script on a node outside of Slurm (data mover with internet access).
+
+        Two halves, started detached, that talk through files of the job folder (shared filesystem):
+          - dm_runner.sh on `host` (an ssh alias of the dashboard machine), started first:
+            runs the script once told to (go in meta/control), writes its exit code (meta/dm.status)
+          - runner.sh on the login node: waits for `slurm_deps` (slurm job ids) and `ssh_deps`
+            (job folders of other ssh steps), tells the data mover to go, then releases the held
+            slurm jobs listed in `release` on success or cancels them on failure.
+        The data mover cannot reach the GPU cluster's Slurm and the login node cannot ssh to it
+        (MFA), so the dashboard starts both and is not needed afterwards.
+
+        `jr_job_id` can be reserved beforehand so other steps can refer to the job folder.
+        """
+        cluster_name = data.get('cluster', 'mila')
+        cluster_ctx = _registered_clusters.get(cluster_name)
+        if not cluster_ctx:
+            return {'error': f'Unknown cluster: {cluster_name}'}
+
+        host = data.get('host')
+        if not host:
+            return {'error': 'An ssh job needs a host'}
+
+        token = _cluster.set(cluster_ctx)
+        try:
+            jr_job_id = data.get('jr_job_id') or generate_unique_job_name(data)
+            remote_dir = f"{_remote_folder()}/{jr_job_id}"
+
+            try:
+                resolved_script = resolve_secrets(data.get('script', ''), app.secret_store)
+                prologue = resolve_secrets(data.get('prologue') or _default_script('prologue.sh'), app.secret_store)
+                epilogue = resolve_secrets(data.get('epilogue') or _default_script('epilogue.sh'), app.secret_store)
+            except ValueError as e:
+                return {'error': str(e)}
+
+            runner = _render_script(
+                "ssh_runner.sh",
+                JOB_ID=jr_job_id,
+                JOB_DIR=remote_dir,
+                HOST=host,
+                SLURM_DEPS=" ".join(str(d) for d in data.get('slurm_deps', [])),
+                SSH_DEPS=" ".join(data.get('ssh_deps', [])),
+                RELEASE=" ".join(str(d) for d in data.get('release', [])),
+                STEP=data.get('pipeline_step', '') or jr_job_id,
+                LOG=data.get('pipeline_log', '') or "meta/pipeline.log",
+            )
+
+            result = remote_command(_ssh_host(), f"'mkdir -p {remote_dir}/meta'")
+            if not result['success']:
+                return {'error': f'Failed to create remote dir: {result["stderr"]}'}
+
+            # The prologue runs cmd.sh, which here starts the runner in the background
+            cmd = "setsid nohup bash ./runner.sh > meta/runner.log 2>&1 < /dev/null &\n"
+            dm_runner = _render_script("dm_runner.sh", JOB_ID=jr_job_id, JOB_DIR=remote_dir)
+            uploads = [
+                ("script.sbatch", resolved_script),
+                ("runner.sh", runner),
+                ("dm_runner.sh", dm_runner),
+                # created before either half starts, they only change content afterwards:
+                # NFS caches "does not exist", a file created later can stay invisible on the other node
+                ("meta/control", "wait\n"),
+                ("meta/dm.status", "starting\n"),
+                ("cmd.sh", cmd),
+                ("prologue.sh", _make_prologue(jr_job_id, remote_dir, prologue)),
+                ("epilogue.sh", _make_epilogue(jr_job_id, remote_dir, epilogue)),
+            ]
+            for name, text in uploads:
+                result = _upload_text(_ssh_host(), text, f"{remote_dir}/{name}")
+                if not result['success']:
+                    return {'error': f'Failed to upload {name}: {result["stderr"]}'}
+
+            # 1. the data mover half, it waits for go in meta/control
+            # `cd || exit; cmd &` and not `cd && cmd &`: the latter backgrounds a subshell that keeps
+            # the ssh session open (ssh would wait for the whole step)
+            start_dm = f"cd {remote_dir} || exit 1; setsid nohup bash ./dm_runner.sh > meta/dm_runner.log 2>&1 < /dev/null &"
+            result = remote_command(host, shlex.quote(start_dm), timeout=60)
+            if not result['success']:
+                return {'error': f'Failed to start the step on {host}: {result["stderr"]}'}
+
+            # 2. the login node half, through the prologue
+            result = remote_command(_ssh_host(), f"'bash {remote_dir}/prologue.sh'", timeout=300)
+            if not result['success']:
+                # the data mover half would wait forever
+                remote_command(_ssh_host(), f"'echo abort > {remote_dir}/meta/control'", timeout=30)
+                return {'error': result['stderr']}
+
+            meta_dir = safe_job_path(jr_job_id, "meta")
+            os.makedirs(meta_dir, exist_ok=True)
+            with open(os.path.join(meta_dir, "cluster.txt"), "w") as mf:
+                mf.write(cluster_name)
+            with open(os.path.join(meta_dir, "executor.txt"), "w") as mf:
+                mf.write(f"ssh {host}")
+
+            return {
+                'success': True,
+                'job_id': None,
+                'jr_job_id': jr_job_id,
+                'remote_dir': remote_dir,
+                'message': result['stdout'],
+            }
+        finally:
+            _cluster.reset(token)
+
+    app._do_ssh_submit = _do_ssh_submit
 
     # Monitoring routes act on the cluster the job was submitted to, not on the default one
     @bp.before_request
@@ -1082,6 +1409,11 @@ def slurm_integration(app, bp, cache, database):
             # jobs = os.listdir(_local_folder())
             # jobs.remove(".git")
             def load_info(dir_path, modification_time):
+                # ssh steps: no info.json (written by slurm jobs), their state changes inside meta/
+                # without touching the folder mtime, so it is not cached
+                if (ssh_info := _ssh_step_info(dir_path)) is not None:
+                    return ssh_info
+
                 key = f"{dir_path}:{modification_time}"
 
                 if value := cache.get(key):
@@ -1190,7 +1522,11 @@ def slurm_integration(app, bp, cache, database):
                         "last_accessed": stat.st_atime,
                         "freshness": time.time() - stat.st_mtime,
                         "info": info,
-                        "acc": load_job_acc(item_path, item, info.get("job_id"), cluster)
+                        # submitted by an agent (MCP server): session, name, reason
+                        "agent": read_agent_tag(item_path),
+                        # info.json of another job (copied by a rerun): its job id is not ours,
+                        # load_acc falls back to job_id.txt
+                        "acc": load_job_acc(item_path, item, info.get("job_id") if _belongs_to_job(item, info) else None, cluster)
                     })
 
             # Sort by creation time (oldest first) to maintain server send order
@@ -1287,6 +1623,13 @@ def slurm_integration(app, bp, cache, database):
                                 job[k] = v
                             except ValueError:
                                 pass
+
+                    job['agent'] = None
+                    if job['jr_job_id']:
+                        try:
+                            job['agent'] = read_agent_tag(safe_path(_local_folder(), job['jr_job_id']))
+                        except Exception:
+                            pass
                 return cluster.name, jobs, None
 
         try:
@@ -1417,6 +1760,15 @@ def slurm_integration(app, bp, cache, database):
             # Extract job ID from output
             job_id_match = re.search(r'Submitted batch job (\d+)', result['stdout'])
             job_id = job_id_match.group(1) if job_id_match else None
+
+            # like a submission: the monitoring routes find the cluster and job id of the job
+            meta_dir = os.path.join(new_local_dir, "meta")
+            os.makedirs(meta_dir, exist_ok=True)
+            with open(os.path.join(meta_dir, "cluster.txt"), "w") as mf:
+                mf.write(_cluster.get().name)
+            if job_id:
+                with open(os.path.join(meta_dir, "job_id.txt"), "w") as mf:
+                    mf.write(job_id)
 
             return jsonify({
                 'success': True,
@@ -1687,11 +2039,34 @@ def slurm_integration(app, bp, cache, database):
             "status": cached_state
         }
   
+    @bp.route('/api/slurm/jobs/<string:jr_job_id>/ssh/status')
+    def api_slurm_ssh_job_status(jr_job_id):
+        """Status of an ssh step (no slurm job id), read from its job folder on the cluster"""
+        # it goes in a shell command
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", jr_job_id):
+            return jsonify({'error': 'Invalid job id'}), 400
+        result = remote_command(_ssh_host(), f"'cat {_remote_folder()}/{jr_job_id}/meta/state'", timeout=15)
+        if result['success'] and result['stdout'].strip():
+            state = result['stdout'].strip()
+        else:
+            # folder removed by the bookkeeping once finished: the synced copy
+            info = _ssh_step_info(safe_job_path(jr_job_id)) or {}
+            state = info.get("ssh_state")
+            if state is None:
+                return jsonify({'error': f'{jr_job_id} is not an ssh step'}), 404
+        return jsonify({"status": _ssh_state_as_slurm(state), "state": state})
+
     @bp.route('/api/slurm/jobs/<jr_job_id>/cluster')
     def api_slurm_job_cluster(jr_job_id):
         """Cluster the job was submitted to (mila for the jobs saved before multi cluster support)"""
         cluster = _job_cluster(jr_job_id) or mila
-        return jsonify({"cluster": cluster.name, "login": cluster.login})
+        executor = "slurm"
+        try:
+            with open(safe_job_path(jr_job_id, "meta", "executor.txt")) as fp:
+                executor = fp.read().strip().split()[0] or "slurm"
+        except (OSError, IndexError):
+            pass
+        return jsonify({"cluster": cluster.name, "login": cluster.login, "executor": executor})
 
     @bp.route('/api/slurm/jobs/<jr_job_id>/info')
     @local_cache("info.json", "jr_job_id", check_validation=job_info_cache_status)
@@ -1797,23 +2172,21 @@ def slurm_integration(app, bp, cache, database):
     # Get available templates from slurm folder
     @bp.route('/api/slurm/templates')
     def api_slurm_templates():
-        """Get list of available templates from milabench/scripts/slurm folder"""
+        """Scripts of slurm/<cluster>/ and milabench/scripts/slurm (see templates.py)"""
         try:
-            templates = os.listdir(SLURM_TEMPLATES)
-
-            return jsonify(templates)
+            return jsonify(templates.list_templates())
 
         except Exception as e:
             return jsonify({'error': f'Failed to load templates: {str(e)}'}), 500
 
     # Get specific template content
-    @bp.route('/api/slurm/templates/<template_name>')
+    @bp.route('/api/slurm/templates/<path:template_name>')
     def api_slurm_template_content(template_name):
         """Get content of a specific template"""
         try:
-            script_file = safe_path(SLURM_TEMPLATES, template_name)
+            script_file = templates.find_template(template_name)
 
-            if not os.path.exists(script_file):
+            if script_file is None:
                 return jsonify({'error': f'Template {template_name} not found'}), 404
 
             with open(script_file, "r") as fp:
@@ -1842,8 +2215,8 @@ def slurm_integration(app, bp, cache, database):
             if not content:
                 return jsonify({'error': 'Template content is required'}), 400
 
-            # Create template file
-            script_file = safe_path(SLURM_TEMPLATES, template_name)
+            # over the existing one, a new "<cluster>/<name>" goes to slurm/<cluster>/
+            script_file = templates.template_save_path(template_name)
 
             with open(script_file, "w") as fp:
                 fp.write(content)
@@ -1874,40 +2247,8 @@ def slurm_integration(app, bp, cache, database):
     @bp.route('/api/slurm/profiles')
     def api_slurm_profiles():
         """Get available Slurm configuration profiles"""
-        import yaml
-        import os
-
         try:
-            with open(SLURM_PROFILES, 'r') as f:
-                configs = yaml.safe_load(f)
-
-            profiles = _cluster_chunk_profiles()
-            chunk_names = {p['name'] for p in profiles}
-
-            for profile_name, profile_data in configs.items():
-                # Already ported to the node definitions of a cluster
-                if profile_name in chunk_names:
-                    continue
-
-                # Support both formats:
-                #   old: profile_name: [args...]
-                #   new: profile_name: { cluster: "name", args: [args...] }
-                if isinstance(profile_data, dict):
-                    sbatch_args = profile_data.get('args', [])
-                    cluster = profile_data.get('cluster', 'mila')
-                else:
-                    sbatch_args = profile_data
-                    cluster = 'mila'
-
-                parsed_config = {
-                    'name': profile_name,
-                    'cluster': cluster,
-                    'sbatch_args': sbatch_args,
-                    'parsed_args': _parse_sbatch_args(sbatch_args)
-                }
-                profiles.append(parsed_config)
-
-            return jsonify(profiles)
+            return jsonify(_all_profiles())
 
         except Exception as e:
             return jsonify({'error': f'Failed to load profiles: {str(e)}'}), 500
@@ -2007,7 +2348,7 @@ def slurm_integration(app, bp, cache, database):
     @bp.route('/api/slurm/pipeline/template/list')
     def api_pipeline_list():
         try:
-            return jsonify([str(f[:-5]) for f in os.listdir(PIPELINE_DEF)])
+            return jsonify(templates.list_pipelines())
 
         except Exception as e:
             return jsonify({'error': f'Failed to list pipeline: {str(e)}'}), 500
@@ -2019,7 +2360,7 @@ def slurm_integration(app, bp, cache, database):
 
             pipeline_name = data.get("name")
 
-            with open(safe_path(PIPELINE_DEF, pipeline_name) + ".json", "w") as fp:
+            with open(templates.pipeline_save_path(pipeline_name), "w") as fp:
                 json.dump(data, fp, indent=2)
 
             return jsonify({"status": "ok"})
@@ -2027,45 +2368,360 @@ def slurm_integration(app, bp, cache, database):
             traceback.print_exc()
             return jsonify({'error': f'Failed to save pipeline: {str(e)}'}), 500
 
-    @bp.route('/api/slurm/pipeline/template/load/<string:name>')
+    @bp.route('/api/slurm/pipeline/template/load/<path:name>')
     def api_pipeline_load(name: str):
         try:
-            return send_file(safe_path(PIPELINE_DEF, name + ".json"), mimetype="application/json")
+            path = templates.find_pipeline(name)
+            if path is None:
+                return jsonify({'error': f'Pipeline {name} not found'}), 404
+            return send_file(path, mimetype="application/json")
 
         except Exception as e:
             return jsonify({'error': f'Failed to save pipeline: {str(e)}'}), 500
 
+    class _JobRunnerScheduler(Scheduler):
+        def __init__(self):
+            self.profiles = _all_profiles()
+
+        def profile(self, key):
+            # "<cluster>/<node>/<name>", "<cluster>/<name>" or "<name>" (first match):
+            # chunk names repeat between clusters and between the node types of a cluster
+            parts = key.split("/")
+            name = parts[-1]
+            cluster = parts[0] if len(parts) > 1 else None
+            node = parts[1] if len(parts) > 2 else None
+            for profile in self.profiles:
+                if (profile['name'] == name
+                        and (cluster is None or profile['cluster'] == cluster)
+                        and (node is None or profile.get('node') == node)):
+                    return profile
+            raise KeyError(f"Unknown profile: {key}")
+
+        def script(self, name):
+            return templates.read_template(name)
+
+        def reserve(self, cluster, job_name):
+            jr_job_id = generate_unique_job_name({"job_name": job_name})
+            return jr_job_id, f"{_registered_clusters[cluster].remote_folder}/{jr_job_id}"
+
+        def submit_slurm(self, data):
+            return _do_slurm_submit(data)
+
+        def submit_ssh(self, data):
+            return _do_ssh_submit(data)
+
+        def cancel(self, cluster, slurm_ids):
+            ctx = _registered_clusters[cluster]
+            remote_command(ctx.ssh, f"'scancel {' '.join(str(i) for i in slurm_ids)}'", timeout=30)
+
+        def pipeline_log(self, cluster, run_id):
+            return f"{_registered_clusters[cluster].remote_folder}/{PIPELINE_RUNS}/{run_id}/pipeline.log"
+
+        def on_submitted(self, pipeline):
+            """Start the pipeline log with what was submitted, before the ssh steps start"""
+            now = datetime.now().astimezone().isoformat(timespec="seconds")
+            steps = pipeline.step_links()
+
+            for cluster in {job.cluster for _, job in steps}:
+                lines = [f"{now} pipeline {pipeline.job_id} ({pipeline.name}) submitted on {cluster}"]
+                for _, job in steps:
+                    if job.cluster != cluster:
+                        continue
+                    if job.executor == "ssh":
+                        what = f"ssh on {job.host}"
+                    else:
+                        what = f"slurm {job.slurm_jobid}" + (", held" if job.held else "")
+                    after = f", after {' '.join(job.after)}" if job.after else ""
+                    lines.append(f"{now} [{job.step}] {what} ({job.profile}){after} -> {job.job_id}")
+
+                log = self.pipeline_log(cluster, pipeline.job_id)
+                text = "\n".join(lines) + "\n"
+                cmd = f"mkdir -p {os.path.dirname(log)} && printf %s {shlex.quote(text)} >> {log}"
+                result = remote_command(_registered_clusters[cluster].ssh, shlex.quote(cmd), timeout=30)
+                if not result['success']:
+                    print(f"Failed to write the pipeline log on {cluster}: {result['stderr']}")
+
+    # Pipeline runs live next to the job folders, the leading dot keeps them out of the job list.
+    # Same layout locally and in the remote_folder of the clusters, with relative links:
+    #
+    #   .pipelines/<run id>/pipeline.json
+    #   .pipelines/<run id>/0.install      -> ../../<job id>
+    #   .pipelines/<run id>/1.runs/0.runA  -> ../../../<job id>
+    #
+    PIPELINE_RUNS = ".pipelines"
+
+    def _persist_pipeline_run(pipeline):
+        """Write the run file and link every step of the pipeline to its job folder (best effort)"""
+        run = pipeline.__json__()
+        run_dir = f"{PIPELINE_RUNS}/{pipeline.job_id}"
+        steps = pipeline.step_links()
+
+        # Locally: every cluster has its own local folder under the cache
+        local_run = safe_path(JOBRUNNER_LOCAL_CACHE, run_dir)
+        os.makedirs(local_run, exist_ok=True)
+        with open(os.path.join(local_run, "pipeline.json"), "w") as fp:
+            json.dump(run, fp, indent=2)
+
+        for path, job in steps:
+            try:
+                ctx = _registered_clusters[job.cluster]
+                link = os.path.join(local_run, *path)
+                target = os.path.join(JOBRUNNER_LOCAL_CACHE, ctx.local_folder, job.job_id)
+                os.makedirs(os.path.dirname(link), exist_ok=True)
+                if os.path.lexists(link):
+                    os.unlink(link)
+                os.symlink(os.path.relpath(target, os.path.dirname(link)), link)
+            except Exception:
+                traceback.print_exc()
+
+        # On each cluster: link the jobs it runs
+        clusters = {job.cluster for _, job in steps}
+        for cluster in clusters:
+            ctx = _registered_clusters[cluster]
+            commands = []
+            for path, job in steps:
+                if job.cluster != cluster:
+                    continue
+                link = "/".join((run_dir,) + path)
+                target = "../" * (len(path) + 1) + job.job_id
+                commands.append(f"mkdir -p {shlex.quote(os.path.dirname(link))}")
+                commands.append(f"ln -sfn {shlex.quote(target)} {shlex.quote(link)}")
+
+            script = f"cd {ctx.remote_folder} && " + " && ".join(commands)
+            result = remote_command(ctx.ssh, shlex.quote(script), timeout=30)
+            if not result['success']:
+                print(f"Failed to link pipeline {pipeline.job_id} on {cluster}: {result['stderr']}")
+                continue
+
+            result = _upload_text(ctx.ssh, json.dumps(run, indent=2), f"{ctx.remote_folder}/{run_dir}/pipeline.json")
+            if not result['success']:
+                print(f"Failed to upload pipeline {pipeline.job_id} on {cluster}: {result['stderr']}")
+
+        return run
+
+    # Runs being submitted: submitting a pipeline takes a while (uploads, ssh steps through the
+    # login node), it happens in a thread and the UI polls the run status.
+    #   run id -> {"status": submitting | submitted | failed, "error", "name", "started"}
+    _pipeline_submissions = {}
+    _pipeline_status_cache = {}
+
+    def _submit_pipeline(pipeline):
+        entry = _pipeline_submissions[pipeline.job_id]
+        try:
+            # Submit the jobs, slurm ones first, ssh steps once their held jobs are known
+            pipeline.schedule(_JobRunnerScheduler())
+
+            # The jobs are submitted, a failure here must not fail the run
+            try:
+                _persist_pipeline_run(pipeline)
+            except Exception:
+                traceback.print_exc()
+            entry["status"] = "submitted"
+        except Exception as e:
+            traceback.print_exc()
+            entry["status"] = "failed"
+            entry["error"] = str(e)
+
     def pipeline_definition_run(definition, context):
-        # I propably want to be able insert some additional info
-        # so jobs know their shared state and things like that
+        # context: reserved for values shared by the jobs of the run
+        try:
+            pipeline = JobNode.from_json(definition)
+            if not isinstance(pipeline, Pipeline):
+                pipeline = Pipeline(definition.get("name", "pipeline"), pipeline)
 
-        pipeline = JobNode.from_json(definition)
+            pipeline.job_id = generate_unique_job_name({"job_name": pipeline.name})
+        except Exception as e:
+            traceback.print_exc()
+            return jsonify({'error': f'Invalid pipeline: {str(e)}'}), 400
 
-        # reserve spot for all the jobs
-        # Create job folders with their script
-        # make the pipeline folder with links to the jobs
-        #   copy the folers from local to remote
-        #   rsync the pipeline folder as well
-        pipeline.persist()
+        _pipeline_submissions[pipeline.job_id] = {
+            "status": "submitting",
+            "error": None,
+            "name": pipeline.name,
+            "started": time.time(),
+        }
+        threading.Thread(target=_submit_pipeline, args=(pipeline,), daemon=True).start()
 
-        # queue the jobs on slurm
-        pipeline.schedule()
+        # Returns right away, the progress is at /api/slurm/pipeline/runs/<run_id>
+        return jsonify({"success": True, "run_id": pipeline.job_id, "name": pipeline.name})
 
-    @bp.route('/api/slurm/pipeline/run/<string:name>', methods=['POST'])
+    def _run_steps(node):
+        """The jobs of a run (pipeline.json definition), in order"""
+        if node.get("type") == "job":
+            return [node]
+        return [job for child in node.get("jobs", []) for job in _run_steps(child)]
+
+    # sacct state -> step state; held jobs are PENDING with reason JobHeldUser
+    _FINAL_STATES = {"COMPLETED", "FAILED", "DEPENDENCY_FAILED", "CANCELLED", "TIMEOUT",
+                     "OUT_OF_MEMORY", "NODE_FAIL", "PREEMPTED", "BOOT_FAIL", "DEADLINE"}
+
+    def _fetch_run_status(run_id, run):
+        """State of every step and the pipeline log, one ssh call per cluster"""
+        steps = [dict(job) for job in _run_steps(run["definition"])]
+        log_parts = []
+
+        for cluster in sorted({job.get("cluster") for job in steps if job.get("cluster")}):
+            ctx = _registered_clusters.get(cluster)
+            if ctx is None:
+                continue
+            on_cluster = [job for job in steps if job.get("cluster") == cluster]
+            slurm_ids = [str(job["slurm_jobid"]) for job in on_cluster if job.get("slurm_jobid")]
+
+            cmd = [f"cat {ctx.remote_folder}/{PIPELINE_RUNS}/{run_id}/pipeline.log 2>/dev/null", "echo @@STATES@@"]
+            for job in on_cluster:
+                if job.get("executor") == "ssh":
+                    folder = f"{ctx.remote_folder}/{job['job_id']}"
+                    # MISSING: the folder of a finished step is removed by the bookkeeping (synced locally first)
+                    cmd.append(
+                        f"if [ -d {folder} ]; then echo \"{job['job_id']} $(cat {folder}/meta/state 2>/dev/null || echo STARTING)\"; "
+                        f"else echo \"{job['job_id']} MISSING\"; fi"
+                    )
+            if slurm_ids:
+                ids = ",".join(slurm_ids)
+                cmd.append(f"sacct -X -n -P -o JobID,State,Reason -j {ids} 2>/dev/null")
+                # queued jobs: squeue has the pending reason (JobHeldUser), sacct does not
+                cmd.append(f"squeue -h -o '%i|%T|%r' -j {ids} 2>/dev/null")
+
+            result = remote_command(ctx.ssh, shlex.quote("; ".join(cmd)), timeout=30)
+            if not result['success'] and not result['stdout']:
+                for job in on_cluster:
+                    job.setdefault("state", "UNKNOWN")
+                log_parts.append(f"[{cluster}] could not reach the cluster: {result['stderr'].strip()}")
+                continue
+
+            log, _, states = result['stdout'].partition("@@STATES@@\n")
+            log_parts.append(log)
+
+            by_job = {}
+            by_slurm = {}
+            for line in states.splitlines():
+                if "|" in line:
+                    jid, state, reason = (line.split("|") + ["", ""])[:3]
+                    state = state.split()[0] if state else "UNKNOWN"
+                    if state == "PENDING" and reason == "JobHeldUser":
+                        state = "HELD"
+                    by_slurm[jid] = state
+                elif line.strip():
+                    jid, _, state = line.strip().rpartition(" ")
+                    by_job[jid] = state
+
+            for job in on_cluster:
+                if job.get("executor") == "ssh":
+                    state = by_job.get(job["job_id"], "UNKNOWN")
+                    if state == "MISSING":
+                        local_state = os.path.join(JOBRUNNER_LOCAL_CACHE, ctx.local_folder, job["job_id"], "meta", "state")
+                        try:
+                            with open(local_state) as fp:
+                                state = fp.read().strip() or "UNKNOWN"
+                        except OSError:
+                            state = "UNKNOWN"
+                    job["state"] = state
+                else:
+                    job["state"] = by_slurm.get(str(job.get("slurm_jobid")), "SUBMITTED")
+
+        states = [job.get("state", "UNKNOWN") for job in steps]
+        if any(st in _FINAL_STATES and st != "COMPLETED" for st in states):
+            # a failed step: the run is over once nothing is left running or waiting
+            overall = "failed" if all(st in _FINAL_STATES for st in states) else "failing"
+        elif states and all(st == "COMPLETED" for st in states):
+            overall = "completed"
+        else:
+            overall = "running"
+
+        return {"state": overall, "steps": steps, "log": "".join(log_parts)}
+
+    @bp.route('/api/slurm/pipeline/runs')
+    def api_pipeline_runs():
+        """Pipeline runs, most recent first"""
+        runs = {}
+        root = safe_path(JOBRUNNER_LOCAL_CACHE, PIPELINE_RUNS)
+        if os.path.isdir(root):
+            for run_id in os.listdir(root):
+                path = os.path.join(root, run_id, "pipeline.json")
+                if not os.path.exists(path):
+                    continue
+                try:
+                    with open(path) as fp:
+                        name = json.load(fp).get("name", run_id)
+                except Exception:
+                    name = run_id
+                runs[run_id] = {"run_id": run_id, "name": name, "started": os.path.getmtime(path), "status": "submitted"}
+
+        for run_id, entry in _pipeline_submissions.items():
+            runs[run_id] = {**runs.get(run_id, {}), "run_id": run_id, "name": entry["name"],
+                            "started": entry["started"], "status": entry["status"], "error": entry["error"]}
+
+        return jsonify(sorted(runs.values(), key=lambda r: r["started"], reverse=True))
+
+    @bp.route('/api/slurm/pipeline/runs/<string:run_id>')
+    def api_pipeline_run_status(run_id):
+        """Progress of a run: submission status, state of every step, pipeline log"""
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+            return jsonify({'error': 'Invalid run id'}), 400
+
+        entry = _pipeline_submissions.get(run_id, {})
+        status = entry.get("status", "submitted")
+        response = {"run_id": run_id, "status": status, "error": entry.get("error"), "name": entry.get("name")}
+
+        path = safe_path(JOBRUNNER_LOCAL_CACHE, PIPELINE_RUNS, run_id, "pipeline.json")
+        if status != "submitted" or not os.path.exists(path):
+            if not entry and not os.path.exists(path):
+                return jsonify({'error': f'Unknown run {run_id}'}), 404
+            return jsonify(response)
+
+        with open(path) as fp:
+            run = json.load(fp)
+        response["name"] = run.get("name")
+
+        # a few seconds of cache: several viewers poll the same run
+        cached = _pipeline_status_cache.get(run_id)
+        if cached and time.time() - cached[0] < 5:
+            progress = cached[1]
+        else:
+            try:
+                progress = _fetch_run_status(run_id, run)
+            except Exception as e:
+                traceback.print_exc()
+                progress = {"state": "unknown", "steps": _run_steps(run["definition"]), "log": f"error: {e}"}
+            _pipeline_status_cache[run_id] = (time.time(), progress)
+
+        response.update(progress)
+        return jsonify(response)
+
+    @bp.route('/api/slurm/pipeline/run/<path:name>', methods=['POST'])
     def api_pipeline_run_template(name):
-        context = request.json["context"]
+        context = (request.json or {}).get("context", {})
 
-        with open(safe_path(PIPELINE_DEF, name + ".json"), "r") as fp:
+        path = templates.find_pipeline(name)
+        if path is None:
+            return jsonify({'error': f'Pipeline {name} not found'}), 404
+        with open(path, "r") as fp:
             definition = json.load(fp)
 
         return pipeline_definition_run(definition, context)
 
     @bp.route('/api/slurm/pipeline/run', methods=['POST'])
     def api_pipeline_run():
-        context = request.json["context"]
+        context = request.json.get("context", {})
         definition = request.json["definition"]
 
         return pipeline_definition_run(definition, context)
+
+    #
+    # Agents (MCP server): activity log and job tags
+    #
+    def _job_dir_of(jr_job_id):
+        cluster = _job_cluster(jr_job_id) or _cluster.get()
+        return safe_path(os.path.join(JOBRUNNER_LOCAL_CACHE, cluster.local_folder), jr_job_id)
+
+    def _job_slurm_id_of(jr_job_id):
+        try:
+            with open(os.path.join(_job_dir_of(jr_job_id), "meta", "job_id.txt")) as fp:
+                return fp.read().strip() or None
+        except Exception:
+            return None
+
+    agent_routes(app, bp, _job_dir_of, _job_slurm_id_of)
 
 
 
