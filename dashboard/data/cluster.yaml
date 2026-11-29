@@ -1,6 +1,6 @@
 # Clusters the dashboard can submit to.
 #
-# Fields mirror server/slurm/slurm.py:ClusterContext
+# Fields mirror bujang.server.slurm.ClusterContext (read through BujangConfig.cluster_config)
 #   ssh            ssh config host name
 #   remote_folder  where jobrunner stores its job folders on the cluster
 #   local_folder   relative to the dashboard local storage

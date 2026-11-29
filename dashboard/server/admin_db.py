@@ -18,8 +18,9 @@ import sqlalchemy
 from sqlalchemy.orm import sessionmaker
 
 from .database.models import from_json, to_json
-from .slurm.constant import JOBRUNNER_LOCAL_CACHE
-from .slurm.secrets import TomlSecretProvider
+from bujang.server.secrets import TomlSecretProvider
+
+from .paths import JOBRUNNER_LOCAL_CACHE
 
 TARGETS = ("dev", "prod")
 

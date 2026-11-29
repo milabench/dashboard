@@ -20,6 +20,8 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, declarative_base, declared_attr
 
+from bujang.models import Base as BujangBase
+
 Base = declarative_base()
 
 
@@ -27,7 +29,6 @@ def _register_extra_models():
     """Import sibling model modules so they register on Base.metadata."""
     try:
         from . import gpu as _gpu  # noqa: F401
-        from . import scheduled_job as _scheduled_job  # noqa: F401
     except ImportError:
         pass
 
@@ -533,6 +534,8 @@ def generate_database_sql_setup(uri=None):
             uri, strategy="mock", executor=metadata_dump
         )
         Base.metadata.create_all(engine)
+        # scheduled_jobs / scheduled_job_runs (Slurm integration)
+        BujangBase.metadata.create_all(engine)
 
 
         file.write(base_weight_profile().replace("        ", ""))
@@ -611,6 +614,7 @@ def create_database(uri):
     try:
         Base.metadata.bind = engine
         Base.metadata.create_all(engine)
+        BujangBase.metadata.create_all(engine)
 
         with Session(engine) as session:
             session.execute(text(base_weight_profile()))

@@ -39,15 +39,15 @@ def load_db_secrets(root=None, env: str | None = None):
     ``DASHBOARD_ENV`` is intentionally ignored — prod must be opt-in.
     """
     if root is None:
-        from dashboard.server.slurm.constant import JOBRUNNER_LOCAL_CACHE
+        from dashboard.server.paths import JOBRUNNER_LOCAL_CACHE
 
         root = Path(JOBRUNNER_LOCAL_CACHE)
     else:
         root = Path(root)
 
-    from dashboard.server.slurm.secrets import create_default_store
+    from dashboard.server.paths import create_secret_store
 
-    store = create_default_store(root, env=env or "dev")
+    store = create_secret_store(root, env=env or "dev")
     for key in _DB_SECRET_KEYS:
         if os.environ.get(key):
             continue

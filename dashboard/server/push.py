@@ -3,7 +3,7 @@ import os
 import secrets
 import tempfile
 import traceback
-from flask import Flask, flash, request, redirect, jsonify, Response, stream_with_context
+from flask import Flask, current_app, flash, request, redirect, jsonify, Response, stream_with_context
 from werkzeug.utils import secure_filename
 from sqlalchemy import select
 
@@ -465,10 +465,12 @@ def push_dev_routes(bp, database):
     def upload_job_folder(jr_job_id: str):
         """Push a job runner folder to the database"""
 
-        from .slurm import safe_job_path
         from .archive import publish_archived_run
 
-        run_folder = safe_job_path(jr_job_id, "runs")
+        # the local folder of the cluster the job was submitted to
+        bujang = current_app.bujang
+        with bujang.use_cluster(jr_job_id=jr_job_id):
+            run_folder = bujang.safe_job_path(jr_job_id, "runs")
         failures = []
         success = []
 

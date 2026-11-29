@@ -13,8 +13,9 @@ from pathlib import Path
 import requests
 from flask import jsonify, request
 
-from .slurm.constant import JOBRUNNER_LOCAL_CACHE
-from .slurm.secrets import EnvSecretProvider, TomlSecretProvider
+from bujang.server.secrets import EnvSecretProvider, TomlSecretProvider
+
+from .paths import JOBRUNNER_LOCAL_CACHE
 
 GITHUB_REPO = "milabench/deploy"
 GITHUB_API = "https://api.github.com"

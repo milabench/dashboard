@@ -26,7 +26,8 @@ import {
     getMetalJobs,
     submitMetalJob
 } from '../../services/api';
-import type { MetalJob, SlurmJob, ApiError } from '../../services/types';
+import type { SlurmJob } from '@milabench/bujang';
+import type { MetalJob, ApiError } from '../../services/types';
 
 const statusColor = (status?: string) => {
     switch ((status || '').toLowerCase()) {

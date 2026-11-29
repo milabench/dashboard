@@ -35,6 +35,41 @@ dashboard
    make front
    make back
 
+Slurm integration (bujang)
+--------------------------
+
+Job submission and monitoring, pipelines, scheduled jobs, secrets and the agent activity log come
+from `bujang <https://github.com/milabench/bujang>`_: the Python package (``bujang[flask,mcp]`` in
+``requirements.txt``, mounted on the dev blueprint under ``/api/slurm`` in
+``dashboard/server/view.py``) and its React views (``@milabench/bujang`` in ``dashboard/ui/package.json``).
+
+Both follow bujang releases: ``requirements.txt`` installs the Python package from PyPI
+(``bujang[flask,mcp]>=0.1.1``), and ``package.json`` installs ``@milabench/bujang`` from the tarball
+attached to the `v0.1.1 release <https://github.com/milabench/bujang/releases/tag/v0.1.1>`_.
+To upgrade, bump the version in both.
+
+To work on both repositories side by side (``bujang`` checked out next to ``dashboard``):
+
+.. code-block:: bash
+
+   uv pip install -e "../bujang[flask,mcp]"
+   grep -v '^bujang' requirements.txt | uv pip install -r -
+   cd ../bujang/ui && npm install                        # builds @milabench/bujang's dist/
+   cd -; cd dashboard/ui && npm install --no-save ../../../bujang/ui
+
+``npm install --no-save`` links the checkout without touching ``package.json``; a plain
+``npm install`` goes back to the release tarball. After a change in ``bujang/ui``, run
+``npm run build`` there. ``dashboard/ui/vite.config.ts`` dedupes React and the other peers so
+the linked package uses the dashboard's copies.
+
+The dashboard keeps its locations (``dashboard/server/paths.py``): job folders mirrored in
+``<ROOT>/data`` (also ``.secrets`` / ``secrets.toml``), profiles in
+``<ROOT>/milabench/config/clusters/slurm.yaml``, scripts and pipelines in ``<ROOT>/slurm/<cluster>/``,
+clusters and their ``remote_folder`` in ``dashboard/data/cluster.yaml``. Secrets settings:
+``DASHBOARD_SECRET_CMD``, ``DASHBOARD_BW_COLLECTION`` and ``DASHBOARD_BW_SESSION`` still work (they set
+bujang's ``BUJANG_SECRET_CMD`` / ``BUJANG_BW_*`` unless those are set). ``dashboard jobrunner cleanup``
+runs ``bujang cleanup --marker runs/scaling.yaml`` on ``<ROOT>/data``.
+
 Features
 --------
 
@@ -47,7 +82,7 @@ Features
 Agents (MCP server)
 -------------------
 
-``dashboard/mcp_server.py`` exposes the Slurm integration to agents (Claude Code, ...) as an MCP
+``dashboard/mcp_server.py`` (``bujang.mcp_server`` with the settings below) exposes the Slurm integration to agents (Claude Code, ...) as an MCP
 server: submit jobs (from templates and profiles), run pipelines, rerun / cancel, and monitor
 queue, status and logs. It is a client of a running dashboard, so what the agent does goes through
 the same code as the UI and shows up in it:
@@ -69,10 +104,11 @@ header (else by the name the client gives):
    make back                                   # dashboard on :5000, MCP on :5001
    claude mcp add --transport http milabench http://127.0.0.1:5001/mcp --header "X-Agent-Name: claude"
 
-It can also run on its own as a client of a dashboard: ``python -m dashboard.mcp_server`` (stdio)
-or ``--http``.
+It can also run on its own as a client of a dashboard: ``milabench-mcp`` (or
+``python -m dashboard.mcp_server``, stdio) or ``--http``.
 
-Settings (environment of the MCP server):
+Settings (environment of the MCP server; each one sets the matching ``BUJANG_*`` setting of
+``bujang.mcp_server`` unless that one is set):
 
 ==============================  ==========================================================
 ``MILABENCH_MCP_PORT``          MCP endpoint port (``5001``), ``0``: not started with the dashboard

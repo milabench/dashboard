@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Box, HStack, VStack, Text, Badge, Spacer } from '@chakra-ui/react';
 import { Link, useLocation } from 'react-router-dom';
 import Cookies from 'js-cookie';
+import { bujangNavItems, createBujangPaths } from '@milabench/bujang';
 import { ColorModeButton } from "../ui/color-mode"
 import { useViewMode, usePreview, type ViewMode, type DbTarget } from '../../hooks/useViewMode';
 
@@ -60,11 +61,7 @@ const devNavItems: NavItem[] = [
     {
         label: 'Slurm',
         routes: [
-            { label: 'Jobs', path: '/jobs' },
-            { label: 'Submit Job', path: '/jobs/submit' },
-            { label: 'Scheduled Jobs', path: '/scheduled' },
-            { label: 'Pipelines', path: '/pipelines' },
-            { label: 'Agent Activity', path: '/agent' },
+            ...bujangNavItems(createBujangPaths()).map(({ label, path }) => ({ label, path })),
             { label: 'Dashboard', path: '/realtime' },
         ]
     },

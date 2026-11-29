@@ -1,4 +1,5 @@
 from io import StringIO
+import logging
 import os
 import json
 from collections import defaultdict
@@ -28,7 +29,6 @@ from .plot import (
 from .pivot_api import fetch_pivot_melt, fetch_pivot_spec, fetch_pivot_table
 from .utils import database_uri, page, make_selection_key, make_filters, cursor_to_json, cursor_to_dataframe
 from .blueprints import make_blueprints
-from .slurm import slurm_integration
 from .realtime import metric_receiver, set_socketio_instance
 from .push import push_public_routes, push_admin_routes, push_dev_routes
 from .share import share_routes
@@ -312,11 +312,27 @@ def view_server(config):
         register_experimental_routes(dev_bp, app, cache, sqlexec)
         push_dev_routes(dev_bp, database)
 
+        # Slurm integration: bujang (job submission and monitoring, pipelines, scheduled jobs, agents)
         try:
-            slurm_integration(app, dev_bp, cache, database)
+            from bujang import Bujang
+            from bujang.flask import register_flask
+            from .paths import bujang_config
+
+            # book keeping and scheduled-job checker progress on stderr, as before bujang
+            bujang_log = logging.getLogger("bujang")
+            if not bujang_log.handlers:
+                handler = logging.StreamHandler()
+                handler.setFormatter(logging.Formatter("[%(name)s] %(message)s"))
+                bujang_log.addHandler(handler)
+                bujang_log.setLevel(logging.INFO)
+
+            bujang = Bujang(bujang_config(database=database.connect, scheduler=app.scheduler, cache=cache))
+            register_flask(dev_bp, bujang)
+            bujang.start()
+            app.bujang = bujang
         except Exception as exc:
             import traceback
-            print(f"[slurm] slurm_integration FAILED: {exc}")
+            print(f"[slurm] bujang FAILED: {exc}")
             traceback.print_exc()
 
         baremetal_server(app, dev_bp)
@@ -508,10 +524,9 @@ def view_server(config):
         print(f"[gpu_specs] Could not create/update gpus table: {err}")
 
     try:
-        from .database.scheduled_job import ScheduledJob, ScheduledJobRun
-        from dashboard.server.database.models import Base as MetricsBase
+        from bujang.models import Base as BujangBase, ScheduledJob, ScheduledJobRun
         with sqlexec() as sess:
-            MetricsBase.metadata.create_all(
+            BujangBase.metadata.create_all(
                 sess.bind,
                 tables=[ScheduledJob.__table__, ScheduledJobRun.__table__],
                 checkfirst=True,

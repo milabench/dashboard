@@ -195,7 +195,7 @@ class Backup(Command):
 
 
 def _default_backups_dir() -> Path:
-    from dashboard.server.slurm.constant import ROOT
+    from dashboard.server.paths import ROOT
 
     return Path(ROOT) / "backups"
 

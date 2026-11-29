@@ -20,12 +20,6 @@ import Scaling from './components/views/Scaling';
 import ScalingLiveView from './components/views/ScalingLiveView';
 import BenchmarkDocView from './components/views/BenchmarkDocView';
 import SavedQueriesView from './components/views/SavedQueriesView';
-import { DashboardView } from './components/views/Dashboard';
-import { JobSubmitView } from './components/views/JobSubmitView';
-import { JobDetailsView } from './components/views/JobDetails';
-import { JobLogsView } from './components/views/JobLogs';
-import { PipelinesView } from './components/views/PipelinesView';
-import { AgentActivityView } from './components/views/AgentActivityView';
 import { RealtimeMetricsView } from './components/views/RealtimeMetricsView';
 import { DatafileView } from './components/views/DatafileView';
 import { TimelineDevView } from './components/views/TimelineDevView';
@@ -44,9 +38,13 @@ import { HealthView } from './components/views/HealthView';
 import { GpuComparisonView } from './components/views/GpuEvolutionView';
 import { BenchmarkHistoryView } from './components/views/BenchmarkHistoryView';
 import { BreakdownView } from './components/views/BreakdownView';
-import { ScheduledJobsView } from './components/views/ScheduledJobsView';
 import { RunGroupsView } from './components/views/RunGroupsView';
 import { Toaster } from "./components/ui/toaster"
+import { toaster } from "./components/ui/toaster-store"
+import { BujangProvider, bujangRouteElements } from '@milabench/bujang'
+import type { BujangToastOptions } from '@milabench/bujang'
+import { api, pushJobFolder } from './services/api'
+import { usePageTitle } from './hooks/usePageTitle'
 import { VegaProvider } from './contexts/VegaContext'
 import { HealthProvider } from './contexts/HealthContext'
 import { ViewModeProvider } from './contexts/ViewModeContext'
@@ -59,6 +57,10 @@ import { GoogleAnalytics } from './components/analytics/GoogleAnalytics'
 const system = createSystem(defaultConfig);
 const queryClient = new QueryClient();
 
+// Slurm integration views (bujang): /jobs, /jobs/submit, /jobrunner/..., /joblogs/..., /pipelines,
+// /scheduled, /agent. `api` already has baseURL /api and the preview-token interceptor.
+const bujangToast = (options: BujangToastOptions) => { toaster.create(options); };
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
@@ -69,23 +71,25 @@ function App() {
           <VegaProvider>
           <Toaster />
           <Router>
+            <BujangProvider
+              axios={api}
+              apiBase="/slurm"
+              toast={bujangToast}
+              usePageTitle={usePageTitle}
+              titleSuffix="Milabench Dashboard"
+              pushJobData={pushJobFolder}
+            >
             <GoogleAnalytics />
             <MaintenanceBanner />
             <Layout>
               <Routes>
                 <Route path="/" element={<SupportedGpusView />} />
-                <Route path="/jobs" element={<DashboardView />} />
-                <Route path="/jobs/submit" element={<JobSubmitView />} />
-                <Route path="/jobrunner/:slurmJobId/:jrJobId" element={<JobDetailsView />} />
-                <Route path="/joblogs/:slurmJobId/:jrJobId" element={<JobLogsView />} />
-                <Route path="/pipelines" element={<PipelinesView />} />
-                <Route path="/agent" element={<AgentActivityView />} />
+                {bujangRouteElements()}
                 <Route path="/realtime" element={<RealtimeMetricsView />} />
                 <Route path="/datafile" element={<DatafileView />} />
                 <Route path="/datafile/vega" element={<VegaPlotBuilderView />} />
                 <Route path="/timeline" element={<PreviewRoute><TimelineDevView /></PreviewRoute>} />
                 <Route path="/baremetal" element={<BaremetalView />} />
-                <Route path="/scheduled" element={<ScheduledJobsView />} />
                 <Route path="/db-sync" element={<DatabaseSyncView />} />
                 <Route path="/preview" element={<PreviewUnlockView />} />
                 <Route path="/health" element={<PreviewRoute><HealthView /></PreviewRoute>} />
@@ -119,6 +123,7 @@ function App() {
                 <Route path="/groups/:strategy/:groupId" element={<RunGroupsView />} />
               </Routes>
             </Layout>
+            </BujangProvider>
           </Router>
           </VegaProvider>
           </ViewModeProvider>

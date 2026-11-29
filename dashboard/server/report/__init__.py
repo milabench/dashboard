@@ -99,7 +99,7 @@ def get_log(runfile, *args, **kwargs):
 
 def datafile_processor(app, bp, cache):
     from pathlib import Path
-    from ..slurm.constant import ROOT
+    from ..paths import ROOT
 
     from milabench.report.read import (
         EventProcessor,

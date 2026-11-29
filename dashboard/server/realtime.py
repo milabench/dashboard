@@ -42,7 +42,7 @@ class BenchEntryRebuilder:
         return BenchLogEntry(self.pack, **kwargs)
 
     def __call__(self, entry):
-        from .slurm.constant import JOBRUNNER_LOCAL_CACHE
+        from .paths import JOBRUNNER_LOCAL_CACHE
 
         match entry["event"]:
             case "meta":

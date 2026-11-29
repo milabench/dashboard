@@ -29,10 +29,10 @@ if not config.get_main_option("sqlalchemy.url"):
 # for 'autogenerate' support
 from dashboard.server.database.models import Base  # noqa: E402
 import dashboard.server.database.gpu  # noqa: F401,E402
-import dashboard.server.database.scheduled_job  # noqa: F401,E402
 import dashboard.server.database.scaling  # noqa: F401,E402
+import bujang.models  # noqa: E402  scheduled_jobs, scheduled_job_runs
 
-target_metadata = Base.metadata
+target_metadata = [Base.metadata, bujang.models.Base.metadata]
 
 # other values from the config, defined by the needs of env.py,
 # can be acquired:
