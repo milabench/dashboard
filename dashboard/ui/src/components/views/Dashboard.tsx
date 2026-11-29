@@ -346,8 +346,8 @@ export const DashboardView: React.FC<DashboardViewProps> = () => {
                                         </Text>
                                     </Box>
                                 ) : (
-                                    <Table.ScrollArea>
-                                        <Table.Root variant="line" size="md">
+                                    <Table.ScrollArea maxH="35vh" overflowY="auto">
+                                        <Table.Root variant="line" size="md" stickyHeader>
                                             <Table.Header bg="var(--color-bg-header)">
                                                 <Table.Row>
                                                     <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} pl={6} pr={4} fontSize="sm">Job ID</Table.ColumnHeader>
@@ -481,6 +481,7 @@ export const DashboardView: React.FC<DashboardViewProps> = () => {
                     boxShadow="sm"
                     overflow="hidden"
                     flex="1"
+                    minH="300px"
                     display="flex"
                     flexDirection="column"
                     padding="10px"
@@ -507,7 +508,7 @@ export const DashboardView: React.FC<DashboardViewProps> = () => {
                             </Badge>
                         </HStack>
                     </Card.Header>
-                    <Card.Body overflowY="auto" p={0} flex="1">
+                    <Card.Body overflowY="auto" p={0} flex="1" minH={0} maxH="70vh">
                         {(persistedJobsError) ? (
                             <Alert.Root status="error">
                                 <Alert.Indicator />
@@ -537,7 +538,7 @@ export const DashboardView: React.FC<DashboardViewProps> = () => {
                                         </Text>
                                     </Box>
                                 ) : (
-                                    <Table.Root variant="line" size="md">
+                                    <Table.Root variant="line" size="md" stickyHeader>
                                         <Table.Header bg="var(--color-bg-header)">
                                             <Table.Row>
                                                 <Table.ColumnHeader fontWeight="semibold" color="var(--color-text)" py={2} pl={6} pr={4} fontSize="sm">Job ID</Table.ColumnHeader>

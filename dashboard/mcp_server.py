@@ -26,6 +26,7 @@ Environment
     MILABENCH_MCP_READONLY       1: monitoring only, no submit / cancel / rerun
     MILABENCH_MCP_CLUSTERS       comma separated clusters the agent may submit to (all)
     MILABENCH_MCP_CANCEL_ANY     1: the agent may cancel jobs it did not submit
+    MILABENCH_MCP_WAIT_MAX       longest wait_for_job call in seconds (240, under the 300 s client timeout)
 """
 
 from __future__ import annotations
@@ -58,6 +59,9 @@ AGENT_NAME = os.environ.get("MILABENCH_AGENT_NAME", "agent")
 READONLY = os.environ.get("MILABENCH_MCP_READONLY", "") not in ("", "0", "false")
 CANCEL_ANY = os.environ.get("MILABENCH_MCP_CANCEL_ANY", "") not in ("", "0", "false")
 ALLOWED_CLUSTERS = {c.strip() for c in os.environ.get("MILABENCH_MCP_CLUSTERS", "").split(",") if c.strip()}
+
+# longest wait_for_job call: Claude Code aborts a tool silent for 300 s
+WAIT_MAX = int(os.environ.get("MILABENCH_MCP_WAIT_MAX", "240"))
 
 MCP_HOST = os.environ.get("MILABENCH_MCP_HOST", "127.0.0.1")
 MCP_PORT = int(os.environ.get("MILABENCH_MCP_PORT", "5001"))
@@ -119,20 +123,37 @@ def tool(fn):
     """
     # annotations are strings (from __future__), the synthetic signature needs the real types
     sig = inspect.signature(fn, eval_str=True)
+    # async tools can take the context themselves (progress notifications)
+    wants_ctx = "ctx" in sig.parameters
 
-    @functools.wraps(fn)
-    def wrapper(*args, **kwargs):
-        ctx = kwargs.pop("ctx", None)
-        if ctx is None:
-            return fn(*args, **kwargs)
-        token = _caller.set(_identify(ctx))
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _caller.reset(token)
+    def _enter(kwargs):
+        ctx = kwargs.get("ctx") if wants_ctx else kwargs.pop("ctx", None)
+        return _caller.set(_identify(ctx)) if ctx is not None else None
 
-    ctx_param = inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context)
-    wrapper.__signature__ = sig.replace(parameters=[*sig.parameters.values(), ctx_param])
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            token = _enter(kwargs)
+            try:
+                return await fn(*args, **kwargs)
+            finally:
+                if token is not None:
+                    _caller.reset(token)
+    else:
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            token = _enter(kwargs)
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                if token is not None:
+                    _caller.reset(token)
+
+    params = list(sig.parameters.values())
+    if not wants_ctx:
+        params.append(inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context))
+    sig = sig.replace(parameters=params)
+    wrapper.__signature__ = sig
     wrapper.__annotations__ = {
         **{name: p.annotation for name, p in sig.parameters.items()},
         "return": sig.return_annotation,
@@ -492,18 +513,34 @@ def job_status(jr_job_id: str) -> dict:
 
 
 @tool
-def wait_for_job(jr_job_id: str, timeout_s: int = 600, poll_s: int = 30) -> dict:
-    """Block until the job reaches a terminal state or `timeout_s` (max 1800) elapses; returns its status"""
-    timeout_s = max(30, min(timeout_s, 1800))
+async def wait_for_job(jr_job_id: str, timeout_s: int = 240, poll_s: int = 30, ctx: Context | None = None) -> dict:
+    """Wait until the job reaches a terminal state, at most `timeout_s` per call (capped, default 240 s).
+
+    Returns the job status; `timed_out: true` means it is still going: call wait_for_job again.
+    """
+    import anyio
+
+    timeout_s = max(30, min(timeout_s, WAIT_MAX))
     poll_s = max(10, poll_s)
-    deadline = time.time() + timeout_s
+    start = time.time()
+    deadline = start + timeout_s
     while True:
-        status = _status(jr_job_id, "wait_for_job")
+        # the dashboard calls block (ssh, rsync): off the event loop, other agents keep going
+        status = await anyio.to_thread.run_sync(_status, jr_job_id, "wait_for_job")
         state = status.get("state") or ""
         if state in TERMINAL_STATES or time.time() >= deadline:
             status["timed_out"] = state not in TERMINAL_STATES
+            if status["timed_out"]:
+                status["hint"] = f"still {state or 'unknown'} after {int(time.time() - start)} s, call wait_for_job again"
             return status
-        time.sleep(min(poll_s, max(1, deadline - time.time())))
+
+        if ctx is not None:
+            # keeps the client from giving up on a silent tool, when it asked for progress
+            try:
+                await ctx.report_progress(time.time() - start, timeout_s, f"{jr_job_id}: {state}")
+            except Exception:
+                pass
+        await anyio.sleep(min(poll_s, max(1, deadline - time.time())))
 
 
 @tool

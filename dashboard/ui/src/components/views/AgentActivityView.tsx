@@ -229,11 +229,6 @@ export const AgentActivityView: React.FC = () => {
                         All sessions
                     </Button>
                     {loadingSessions && <Spinner />}
-                    {sessions?.length === 0 && (
-                        <Text fontSize="sm" color="var(--color-text-muted)" fontStyle="italic">
-                            No agent activity yet. Start the MCP server: python -m dashboard.mcp_server
-                        </Text>
-                    )}
                     {sessions?.map(s => (
                         <SessionCard key={s.session} s={s} selected={s.session === session} onSelect={() => select(s.session)} />
                     ))}
