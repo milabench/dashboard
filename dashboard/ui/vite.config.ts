@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+// `dashboard dev --port` sets it, `npm run dev` alone keeps the Flask default
+const api = process.env.DASHBOARD_API_URL ?? 'http://localhost:5000'
+
 // https://vitejs.dev/config/
 export default defineConfig({
   plugins: [react()],
@@ -14,23 +17,23 @@ export default defineConfig({
     host: "0.0.0.0",
     proxy: {
       '^/api/pivot/table': {
-        target: 'http://localhost:5000',
+        target: api,
         changeOrigin: true,
         secure: false,
         rewrite: (path) => path.replace(/^\/api\/pivot\/table/, '/api/pivot'),
       },
       '^/api/.*': {
-        target: 'http://localhost:5000',
+        target: api,
         changeOrigin: true,
         secure: false,
       },
       '^/html/.*': {
-        target: 'http://localhost:5000',
+        target: api,
         changeOrigin: true,
         secure: false,
       },
       '^/socket.io/.*': {
-        target: 'http://localhost:5000',
+        target: api,
         changeOrigin: true,
         secure: false,
         ws: true,

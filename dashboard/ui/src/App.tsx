@@ -43,7 +43,7 @@ import { Toaster } from "./components/ui/toaster"
 import { toaster } from "./components/ui/toaster-store"
 import { BujangProvider, bujangRouteElements } from '@milabench/bujang'
 import type { BujangToastOptions } from '@milabench/bujang'
-import { api, pushJobFolder } from './services/api'
+import { api } from './services/api'
 import { usePageTitle } from './hooks/usePageTitle'
 import { VegaProvider } from './contexts/VegaContext'
 import { HealthProvider } from './contexts/HealthContext'
@@ -77,7 +77,6 @@ function App() {
               toast={bujangToast}
               usePageTitle={usePageTitle}
               titleSuffix="Milabench Dashboard"
-              pushJobData={pushJobFolder}
             >
             <GoogleAnalytics />
             <MaintenanceBanner />

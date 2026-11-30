@@ -53,6 +53,7 @@ def create_secret_store(root=None, env: str = "dev"):
 def bujang_config(**overrides):
     """BujangConfig with the dashboard's locations (same folders as before bujang)"""
     from bujang import BujangConfig
+    from bujang.config import default_user_config_dir
 
     map_secret_env()
     settings = dict(
@@ -61,9 +62,11 @@ def bujang_config(**overrides):
         slurm_profiles=SLURM_PROFILES,
         cluster_scripts=SLURM_CLUSTER_SCRIPTS,
         default_cluster=DEFAULT_CLUSTER,
-        # the dashboard's cluster.yaml is the whole configuration: no plugins, no ~/.config/bujang
+        # no plugins: the dashboard's cluster.yaml has the Mila clusters
         plugins=[],
-        user_config_dir=None,
+        # the clusters added with `bujang cluster add` (~/.config/bujang/*.yaml); cluster.yaml wins
+        # on a name in both. BUJANG_USER_CONFIG_DIR moves it, empty: none
+        user_config_dir=os.environ.get("BUJANG_USER_CONFIG_DIR", default_user_config_dir()) or None,
         # rsync the results of a running job straight from its compute node (Mila)
         early_sync_host="{batch_host}.server.mila.quebec",
         early_sync_source="/tmp/{job_id}/cuda/results/runs/",

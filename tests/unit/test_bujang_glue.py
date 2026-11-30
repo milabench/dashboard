@@ -18,7 +18,9 @@ from bujang.server.secrets import CommandSecretProvider
 from dashboard.server import paths
 
 
-def test_locations_are_the_ones_before_bujang():
+def test_locations_are_the_ones_before_bujang(monkeypatch):
+    monkeypatch.delenv("BUJANG_USER_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/xdg")
     config = paths.bujang_config()
 
     assert config.local_cache_path == os.path.join(paths.ROOT, "data")
@@ -26,11 +28,26 @@ def test_locations_are_the_ones_before_bujang():
     assert config.scripts_path == os.path.join(paths.ROOT, "slurm")
     assert config.secrets_file == os.path.join(paths.ROOT, "data", ".secrets") == paths.SECRETS_FILE
     assert config.default_cluster == "mila"
-    assert config.plugins == [] and config.user_config_dir is None
+    assert config.plugins == [] and config.user_config_dir == "/xdg/bujang"
+
+
+def test_user_clusters_are_loaded(tmp_path, monkeypatch):
+    user = tmp_path / "user"
+    user.mkdir()
+    (user / "cluster-box.yaml").write_text("clusters:\n  box: {ssh: box, login_host: local}\n")
+    monkeypatch.setenv("BUJANG_USER_CONFIG_DIR", str(user))
+    bujang = _bujang(tmp_path, user_config_dir=paths.bujang_config().user_config_dir)
+    assert "box" in bujang.clusters and "mila" in bujang.clusters
+    assert bujang.default_cluster_name == "mila"
+
+    monkeypatch.setenv("BUJANG_USER_CONFIG_DIR", "")
+    assert paths.bujang_config().user_config_dir is None
 
 
 def _bujang(tmp_path, **overrides):
     overrides.setdefault("local_cache", str(tmp_path / "data"))
+    # not the ~/.config/bujang of the machine running the tests
+    overrides.setdefault("user_config_dir", None)
     overrides.setdefault("slurm_profiles", str(tmp_path / "slurm.yaml"))
     overrides.setdefault("cluster_scripts", str(tmp_path / "slurm"))
     return Bujang(paths.bujang_config(**overrides))

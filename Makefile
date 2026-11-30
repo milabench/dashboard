@@ -24,6 +24,10 @@ setup-conda:
 front:
 	cd dashboard/ui && npm run dev
 
+# API (auto-reload) + UI (HMR) together, both logs prefixed; same local DB as `make back`
+dev:
+	(. ../.venv/bin/activate; dashboard dev)
+
 # ── Local Postgres (dev) ────────────────────────────────────────────────────
 # Used by `make back` and local-db targets. Unsets DATABASE_URI so a prod DSN
 # in the environment / data/.secrets cannot redirect the dev server.
