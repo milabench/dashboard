@@ -18,10 +18,20 @@
   overflow-x: hidden;
 }
 
+/* Chakra v3 puts its styles in these cascade layers. Unlayered CSS beats every
+   layer whatever its specificity, so the element rules below live in Chakra's
+   lowest layer (`reset`): an unlayered `* { padding: 0 }` wiped out the padding
+   of every Chakra recipe (table cells, badges, buttons, cards), which squished
+   the bujang pages embedded here. Declared first so the order is fixed before
+   Chakra injects its own styles. */
+@layer reset, base, tokens, recipes;
+
+@layer reset {
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+}
 }
 
 body {
@@ -38,6 +48,8 @@ body {
   overflow-x: hidden;
 }
 
+/* the leftovers of the Vite starter: below Chakra too */
+@layer reset {
 h1 {
   font-size: 3.2em;
   line-height: 1.1;
@@ -67,6 +79,7 @@ button:focus-visible {
 code {
   font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
     monospace;
+}
 }
 
 /* Benchmark status classes */
