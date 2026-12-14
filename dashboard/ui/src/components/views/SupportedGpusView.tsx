@@ -105,7 +105,7 @@ export const SupportedGpusView: React.FC = () => {
                     </Table.Header>
                     <Table.Body>
                         {rows.map((row) => (
-                            <Table.Row key={`${row.gpu}-${row.cpu_arch}-${row.gpu_count}-${row.gpu_memory}`}>
+                            <Table.Row key={row.group_id} title={row.group_label}>
                                 <Table.Cell>
                                     <Text fontWeight="semibold">{stripQuotes(row.gpu)}</Text>
                                 </Table.Cell>

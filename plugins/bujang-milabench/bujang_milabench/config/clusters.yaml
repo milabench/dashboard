@@ -1,0 +1,30 @@
+# milabench on the clusters of bujang-mila: it adds to them (the groups of profiles and the scripts add up,
+# the keys here win), it does not define them. Needs bujang-mila.
+#
+#   scripts           the <cluster>_milabench pipeline of the cluster (prepare, then run); the job templates
+#                     are in scripts/common/, for every cluster
+#   profiles          node requests of the benchmark runs that bujang-mila has no profile for
+#   early_sync_host   results of a running job read straight from its compute node
+
+mila:
+  scripts: scripts/mila
+  profiles: profiles/mila.yaml
+  early_sync_host: "{batch_host}.server.mila.quebec"
+
+lynx:
+  scripts: scripts/lynx
+
+trillium-gpu:
+  scripts: scripts/trillium-gpu
+
+tamia:
+  scripts: scripts/tamia
+
+rorqual:
+  scripts: scripts/rorqual
+
+fir:
+  scripts: scripts/fir
+
+nibi:
+  scripts: scripts/nibi

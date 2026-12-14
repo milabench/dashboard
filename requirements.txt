@@ -12,4 +12,4 @@ argklass
 psycopg2-binary
 altair
 alembic
-bujang[flask,mcp]>=0.1.1
+bujang[flask,mcp,mila]>=0.1.1

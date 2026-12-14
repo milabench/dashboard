@@ -118,6 +118,9 @@ class SQLAlchemy:
         self.error_count = 0
 
     def start_new_run(self):
+        if self._run_id is not None:
+            # previous run of the push is complete: group it with its packs
+            self._assign_groups()
         self.meta = None
         self.run = None
         self._run_id = None
@@ -169,6 +172,8 @@ class SQLAlchemy:
 
             if self._run_id is not None:
                 self.update_run_status(status)
+                # packs exist now: the benchmark suite can be classified
+                self._assign_groups()
 
             self.states = defaultdict(PackState)
         finally:
@@ -250,9 +255,13 @@ class SQLAlchemy:
             self._run_id = self.run._id
             self.share_token = self.run.share_token
 
+        self._run_meta = metadata
+        self._assign_groups()
+
+    def _assign_groups(self):
         try:
             with self.session() as sesh:
-                assign_groups(self._run_id, metadata, sesh)
+                assign_groups(self._run_id, self._run_meta, sesh)
         except Exception as err:
             print(f"[grouping] assign_groups failed for exec_id={self._run_id}: {err}")
 

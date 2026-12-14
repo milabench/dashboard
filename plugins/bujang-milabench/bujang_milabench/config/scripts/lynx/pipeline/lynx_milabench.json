@@ -1,0 +1,32 @@
+{
+  "name": "lynx_milabench",
+  "type": "pipeline",
+  "description": "milabench on lynx: 1. milabench_prepare.sh installs the benchmarks and downloads their data into the environment ENV_NAME=main (~/myscratch/milabench/envs/main), on the data mover (ssh step: the compute nodes have no internet), profile lynx/datamover/datamover; 2. once it succeeds, milabench_run.sh runs the suite on 8 B200 (lynx/b200/1x8xB200), offline. Change CONFIG / SELECT in both steps (the same), the profile of step 2 for other GPUs or nodes (SELECT=multinode on a multi-node profile); a prepared environment needs only step 2.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "milabench_prepare.sh",
+        "profile": "lynx/datamover/datamover",
+        "label": "milabench prepare {ENV_NAME}",
+        "env": {
+          "MILABENCH_DIR": "myscratch/milabench"
+        }
+      },
+      {
+        "type": "job",
+        "script": "milabench_run.sh",
+        "profile": "lynx/b200/1x8xB200",
+        "label": "milabench run {RUN_PREFIX} {SELECT}",
+        "env": {
+          "MILABENCH_DIR": "myscratch/milabench",
+          "OFFLINE": "1",
+          "RUN_PREFIX": "lynx"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}

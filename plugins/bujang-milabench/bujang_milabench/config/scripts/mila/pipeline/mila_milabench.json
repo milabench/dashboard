@@ -1,0 +1,31 @@
+{
+  "name": "mila_milabench",
+  "type": "pipeline",
+  "description": "milabench on mila: 1. milabench_prepare.sh installs the benchmarks and downloads their data into the environment ENV_NAME=main (~/scratch/milabench/envs/main), on a CPU job (the compute nodes have internet), profile mila/partitions/long-cpu; 2. once it succeeds, milabench_run.sh runs the suite on 8 A100 80GB of the milabench partition (mila/milabench/1x8xA100l). Change CONFIG / SELECT in both steps (the same), the profile of step 2 for other GPUs or nodes (SELECT=multinode on a multi-node profile); a prepared environment needs only step 2.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "milabench_prepare.sh",
+        "profile": "mila/partitions/long-cpu",
+        "label": "milabench prepare {ENV_NAME}",
+        "env": {
+          "MILABENCH_DIR": "scratch/milabench"
+        }
+      },
+      {
+        "type": "job",
+        "script": "milabench_run.sh",
+        "profile": "mila/milabench/1x8xA100l",
+        "label": "milabench run {RUN_PREFIX} {SELECT}",
+        "env": {
+          "MILABENCH_DIR": "scratch/milabench",
+          "RUN_PREFIX": "mila"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}

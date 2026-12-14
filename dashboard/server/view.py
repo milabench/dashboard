@@ -326,7 +326,7 @@ def view_server(config):
                 bujang_log.addHandler(handler)
                 bujang_log.setLevel(logging.INFO)
 
-            bujang = Bujang(bujang_config(database=database.connect, scheduler=app.scheduler, cache=cache))
+            bujang = Bujang(bujang_config(database=database.connect, cache=cache))
             register_flask(dev_bp, bujang)
             bujang.start()
             app.bujang = bujang

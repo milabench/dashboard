@@ -269,6 +269,9 @@ export const getGpuList = async (): Promise<string[]> => {
 };
 
 export interface GpuSummary {
+    group_id: number;      // hardware RunGroup this row represents
+    group_label: string;   // e.g. "8× H100 80GiB / epyc 9654 (192c) / x86_64"
+    n_success: number;     // benches that ran successfully (selection key)
     gpu: string;
     cpu_arch: string;
     exec_id: number;

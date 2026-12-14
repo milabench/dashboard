@@ -1,0 +1,32 @@
+{
+  "name": "trillium-gpu_milabench",
+  "type": "pipeline",
+  "description": "milabench on trillium-gpu: 1. milabench_prepare.sh installs the benchmarks and downloads their data into the environment ENV_NAME=main (~/links/scratch/milabench/envs/main), on the data mover (ssh step: the compute nodes have no internet), profile trillium-gpu/datamover/datamover; 2. once it succeeds, milabench_run.sh runs the suite on 8 B200 (trillium-gpu/b200/8-gpu), offline. Change CONFIG / SELECT in both steps (the same), the profile of step 2 for other GPUs or nodes (SELECT=multinode on a multi-node profile); a prepared environment needs only step 2.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "milabench_prepare.sh",
+        "profile": "trillium-gpu/datamover/datamover",
+        "label": "milabench prepare {ENV_NAME}",
+        "env": {
+          "MILABENCH_DIR": "links/scratch/milabench"
+        }
+      },
+      {
+        "type": "job",
+        "script": "milabench_run.sh",
+        "profile": "trillium-gpu/b200/8-gpu",
+        "label": "milabench run {RUN_PREFIX} {SELECT}",
+        "env": {
+          "MILABENCH_DIR": "links/scratch/milabench",
+          "OFFLINE": "1",
+          "RUN_PREFIX": "trillium-gpu"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}

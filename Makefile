@@ -3,6 +3,19 @@ install:
 	pip install -r requirements.txt
 	pip install -r docs/requirements.txt
 	pip install -r tests/requirements.txt
+	$(MAKE) install-plugins
+
+# bujang plugins: the ones of the bujang checkout next to the dashboard when there is one (bujang-mila, ...:
+# editable, like bujang; else bujang[mila] of requirements.txt already brought them from PyPI), then the ones
+# of this repository (plugins/bujang-milabench). Compat editable installs: the checkout on sys.path, so a
+# `bujang/` or `dashboard/` folder in the working directory does not hide the package
+BUJANG_PLUGINS_DIR ?= ../bujang/plugins
+PIP ?= python -m pip
+install-plugins:
+	@for plugin in $(wildcard $(BUJANG_PLUGINS_DIR)/bujang-*) $(wildcard plugins/bujang-*); do \
+		echo "installing $$plugin"; \
+		$(PIP) install --no-deps -e $$plugin --config-settings editable_mode=compat || exit 1; \
+	done
 
 doc: build-doc
 

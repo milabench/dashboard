@@ -1,0 +1,31 @@
+{
+  "name": "nibi_milabench",
+  "type": "pipeline",
+  "description": "milabench on nibi: 1. milabench_prepare.sh installs the benchmarks and downloads their data into the environment ENV_NAME=main (~/links/scratch/milabench/envs/main), on a CPU job (the compute nodes have internet), profile nibi/cpu/half-node; 2. once it succeeds, milabench_run.sh runs the suite on 8 H100 (nibi/gpu/8-gpu). Change CONFIG / SELECT in both steps (the same), the profile of step 2 for other GPUs or nodes (SELECT=multinode on a multi-node profile); a prepared environment needs only step 2.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "milabench_prepare.sh",
+        "profile": "nibi/cpu/half-node",
+        "label": "milabench prepare {ENV_NAME}",
+        "env": {
+          "MILABENCH_DIR": "links/scratch/milabench"
+        }
+      },
+      {
+        "type": "job",
+        "script": "milabench_run.sh",
+        "profile": "nibi/gpu/8-gpu",
+        "label": "milabench run {RUN_PREFIX} {SELECT}",
+        "env": {
+          "MILABENCH_DIR": "links/scratch/milabench",
+          "RUN_PREFIX": "nibi"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}

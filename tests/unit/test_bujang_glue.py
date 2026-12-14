@@ -20,6 +20,7 @@ from dashboard.server import paths
 
 def test_locations_are_the_ones_before_bujang(monkeypatch):
     monkeypatch.delenv("BUJANG_USER_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("BUJANG_PLUGINS", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", "/xdg")
     config = paths.bujang_config()
 
@@ -28,7 +29,10 @@ def test_locations_are_the_ones_before_bujang(monkeypatch):
     assert config.scripts_path == os.path.join(paths.ROOT, "slurm")
     assert config.secrets_file == os.path.join(paths.ROOT, "data", ".secrets") == paths.SECRETS_FILE
     assert config.default_cluster == "mila"
-    assert config.plugins == [] and config.user_config_dir == "/xdg/bujang"
+    # every installed plugin (bujang[mila]), BUJANG_PLUGINS narrows it
+    assert config.plugins is None and config.user_config_dir == "/xdg/bujang"
+    monkeypatch.setenv("BUJANG_PLUGINS", "")
+    assert paths.bujang_config().plugins == []
 
 
 def test_user_clusters_are_loaded(tmp_path, monkeypatch):

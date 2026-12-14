@@ -1,0 +1,32 @@
+# The Overview layout of a milabench run: the jobs of the milabench_* templates, and any job whose output has
+# milabench .data files (the plugin's overview_layout). Rows come from bujang_milabench.processor: the events
+# rate, loss, gpu, progress, log, each with its bench and device.
+name: milabench
+jobs: milabench_*
+panels:
+  # one bar per benchmark and GPU (the built-in progress bar reads the progress events)
+  - use: progress
+  # the rates of each benchmark: what milabench scores
+  - kind: stats
+    title: Rate per benchmark (items/s)
+    metrics:
+      - {event: rate, field: rate, title: items/s, by: bench}
+  - kind: chart
+    title: Rate
+    event: rate
+    mark: line
+    x: time
+    "y": rate
+    color: bench
+  - kind: columns
+    columns:
+      - - {kind: chart, title: GPU load, event: gpu, mark: line, x: time, "y": load, color: gpu}
+      - - {kind: chart, title: GPU memory used (MiB), event: gpu, mark: line, x: time, "y": memory_used, color: gpu}
+  - kind: columns
+    columns:
+      - - {kind: chart, title: GPU power (W), event: gpu, mark: line, x: time, "y": power, color: gpu}
+      - - {kind: chart, title: Loss, event: loss, mark: line, x: time, "y": loss, color: bench}
+  - kind: columns
+    columns:
+      - - use: logs
+      - - use: files

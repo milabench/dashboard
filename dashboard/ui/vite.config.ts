@@ -1,4 +1,5 @@
-import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // `dashboard dev --port` sets it, `npm run dev` alone keeps the Flask default
@@ -15,6 +16,10 @@ export default defineConfig({
   server: {
     port: 5173,
     host: "0.0.0.0",
+    fs: {
+      // @milabench/bujang is symlinked to ../../../bujang/ui, outside the workspace root
+      allow: [searchForWorkspaceRoot(process.cwd()), fileURLToPath(new URL('../../../bujang/ui', import.meta.url))],
+    },
     proxy: {
       '^/api/pivot/table': {
         target: api,

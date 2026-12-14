@@ -13,6 +13,8 @@ mila:
   remote_folder: ~/scratch/jobrunner
   local_folder: .
   proxy: false
+  # early sync straight from the compute node (the source is the default, $BUJANG_TMP_DIR/output)
+  early_sync_host: "{batch_host}.server.mila.quebec"
   nodes: nodes/mila.yaml
 
 rorqual:

@@ -61,7 +61,7 @@ const devNavItems: NavItem[] = [
     {
         label: 'Slurm',
         routes: [
-            ...bujangNavItems(createBujangPaths()).map(({ label, path }) => ({ label, path })),
+            ...bujangNavItems(createBujangPaths(), { setup: false }).map(({ label, path }) => ({ label, path })),
             { label: 'Dashboard', path: '/realtime' },
         ]
     },

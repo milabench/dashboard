@@ -1,0 +1,5 @@
+# Settings of bujang the milabench jobs need (a user file wins over them).
+#
+# runs/: where the milabench scripts written before these templates put their runs, at the root of the job
+# folder (the templates write output/runs/): the job page reads the .data files of both
+artifact_dirs: [output, runs]

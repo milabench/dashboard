@@ -310,6 +310,71 @@ nodes:
     cpu: 256
     ram: 1464
     gpu: 8
+  # long runs (sizing: 27 passes of one benchmark); the partition allows 5 days
+  - name: 1x8xRTXPRO6000-24h
+    slurm:
+    - --job-name=1x8xRTXPRO6000-24h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=1-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    cpu: 256
+    ram: 1464
+    gpu: 8
+  - name: 1x8xRTXPRO6000-48h
+    slurm:
+    - --job-name=1x8xRTXPRO6000-48h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=1
+    - --ntasks=1
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=2-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    cpu: 256
+    ram: 1464
+    gpu: 8
+  - name: 2x8xRTXPRO6000-24h
+    slurm:
+    - --job-name=2x8xRTXPRO6000-24h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=2
+    - --ntasks=2
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=1-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    cpu: 256
+    ram: 1464
+    gpu: 8
+  - name: 2x8xRTXPRO6000-48h
+    slurm:
+    - --job-name=2x8xRTXPRO6000-48h_run
+    - --partition=gpubase_main_rtx
+    - --nodes=2
+    - --ntasks=2
+    - --cpus-per-task=256
+    - --mem=0
+    - --time=2-00:00:00
+    - --gpus-per-task=rtx:8
+    - --ntasks-per-node=1
+    - --exclusive
+    - --export=ALL
+    cpu: 256
+    ram: 1464
+    gpu: 8
   notes: No NVLink. Partition gpubase_main_rtx (8 nodes, 5 days); gpubase_interac_rtx has 4 more (6h)
 - name: login
   # The login node (lynx1), not managed by Slurm: internet access and the same filesystem

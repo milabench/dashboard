@@ -49,15 +49,22 @@ def _normalize_cpu(brand: str | None) -> str:
     return brand.split("@")[0].strip()[:40]
 
 
+# Same device reported under different product strings (driver / ROCm
+# version dependent): map to one canonical name so both land in one group.
+GPU_PRODUCT_ALIASES = {
+    "AMD Instinct MI355 OAM": "AMD Instinct MI355X",
+}
+
+
 def _gpu_list(meta: dict) -> list[str]:
-    """Return sorted list of unique GPU product names from exec meta."""
+    """Return sorted list of unique (canonical) GPU product names from exec meta."""
     gpus = (meta.get("accelerators") or {}).get("gpus") or {}
     products = set()
     for v in gpus.values():
         if isinstance(v, dict):
             p = v.get("product")
             if p:
-                products.add(str(p))
+                products.add(GPU_PRODUCT_ALIASES.get(str(p), str(p)))
     return sorted(products)
 
 
@@ -239,20 +246,29 @@ def _load_suite_benchmark_sets() -> dict[str, frozenset[str]]:
 
 
 def classify_baseline_suite(pack_names: set[str]) -> str | None:
-    """Best-matching benchmark suite for a set of pack names, or None.
+    """Best-matching benchmark suite for a set of pack names.
 
     Picks the candidate covering the largest fraction of ``pack_names``;
     ties broken toward the smaller (more specific) suite, so a run that
     only touches "training" benches matches "training" rather than the
-    "all" superset. Requires >=50% coverage to accept a match at all.
+    "all" superset. Requires >=50% coverage to accept a match at all:
+    otherwise the run used its own bench list (e.g. an inference study)
+    and is "custom".
+
+    None when it cannot be told yet: no packs (a push is grouped at
+    on_new_run, before any pack exists) or the suites could not be loaded.
     """
     if not pack_names:
+        return None
+
+    suites = _load_suite_benchmark_sets()
+    if not suites:
         return None
 
     best_name = None
     best_coverage = 0.0
     best_size = None
-    for name, suite_set in _load_suite_benchmark_sets().items():
+    for name, suite_set in suites.items():
         if not suite_set:
             continue
         coverage = len(pack_names & suite_set) / len(pack_names)
@@ -263,7 +279,7 @@ def classify_baseline_suite(pack_names: set[str]) -> str | None:
         ):
             best_name, best_coverage, best_size = name, coverage, len(suite_set)
 
-    return best_name
+    return best_name or "custom"
 
 
 # ── strategy: milabench ───────────────────────────────────────────────────────
@@ -375,7 +391,21 @@ def _upsert_group(session: Session, strategy: str, fingerprint: str, label: str,
     return row._id
 
 
-def _link_exec(session: Session, exec_id: int, group_id: int) -> None:
+def _link_exec(session: Session, exec_id: int, group_id: int, strategy: str) -> None:
+    """Make ``group_id`` the exec's only group of ``strategy``.
+
+    Re-grouping an exec (backfill, end of run) after its fingerprint changed
+    moves it to the new group instead of leaving it in both.
+    """
+    stale = sqlalchemy.select(RunGroup._id).where(
+        RunGroup.strategy == strategy, RunGroup._id != group_id
+    )
+    session.execute(
+        sqlalchemy.delete(RunGroupMember).where(
+            RunGroupMember.exec_id == exec_id,
+            RunGroupMember.group_id.in_(stale),
+        )
+    )
     exists = session.execute(
         sqlalchemy.select(RunGroupMember).where(
             RunGroupMember.exec_id == exec_id,
@@ -623,7 +653,7 @@ def assign_groups(exec_id: int, meta: dict, session: Session) -> list[int]:
     if _gpu_list(meta):
         fp, label, fields = fingerprint_hardware(meta, granularity="node_profile")
         gid = _upsert_group(session, "hardware", fp, label, "node_profile", fields)
-        _link_exec(session, exec_id, gid)
+        _link_exec(session, exec_id, gid, "hardware")
         group_ids.append(gid)
 
     # config
@@ -641,8 +671,8 @@ def assign_groups(exec_id: int, meta: dict, session: Session) -> list[int]:
     if fields.get("kind") == "baseline":
         # No sizer override to distinguish these — fall back to which
         # benchmark suite (config/*.yaml) actually ran. Only meaningful
-        # once this exec's packs exist (backfill, not the first on_new_run
-        # of a fresh push, which fires before any pack has been created).
+        # once this exec's packs exist: the writer groups a push again
+        # when it ends, the first on_new_run fires before any pack exists.
         pack_names = set(
             session.execute(
                 sqlalchemy.select(Pack.name).where(Pack.exec_id == exec_id)
@@ -650,42 +680,42 @@ def assign_groups(exec_id: int, meta: dict, session: Session) -> list[int]:
         )
         suite = classify_baseline_suite(pack_names)
         # "all" (all.yaml) is the actual baseline/default suite — treated
-        # the same as "no suite matched" (both stay plain "baseline", with
+        # the same as "not known yet" (both stay plain "baseline", with
         # no "suite" fingerprint field) so they land in the *same* group
         # instead of two same-labeled-but-differently-fingerprinted ones.
-        # Every other match is a distinct, named suite in its own right.
+        # Every other match, "custom" included, is a group of its own.
         if suite and suite != "all":
             fields = {**fields, "suite": suite}
             label = suite
             fp = _sha256({"strategy": "config", **fields})
     gid = _upsert_group(session, "config", fp, label, None, fields)
-    _link_exec(session, exec_id, gid)
+    _link_exec(session, exec_id, gid, "config")
     group_ids.append(gid)
 
     # software
     fp, label, fields = fingerprint_software(meta)
     gid = _upsert_group(session, "software", fp, label, None, fields)
-    _link_exec(session, exec_id, gid)
+    _link_exec(session, exec_id, gid, "software")
     group_ids.append(gid)
 
     # milabench version (release vs dev)
     fp, label, fields = fingerprint_milabench(meta)
     gid = _upsert_group(session, "milabench", fp, label, None, fields)
-    _link_exec(session, exec_id, gid)
+    _link_exec(session, exec_id, gid, "milabench")
     group_ids.append(gid)
 
     # platform: hardware × software × config (milabench-agnostic rolling view)
     if _gpu_list(meta):
         fp, label, fields = fingerprint_platform(meta)
         gid = _upsert_group(session, "platform", fp, label, "node_profile", fields)
-        _link_exec(session, exec_id, gid)
+        _link_exec(session, exec_id, gid, "platform")
         group_ids.append(gid)
 
     # strict: all four combined (only used when GPU info is present)
     if _gpu_list(meta):
         fp, label, fields = fingerprint_strict(meta)
         gid = _upsert_group(session, "strict", fp, label, "node_profile", fields)
-        _link_exec(session, exec_id, gid)
+        _link_exec(session, exec_id, gid, "strict")
         group_ids.append(gid)
 
     session.commit()

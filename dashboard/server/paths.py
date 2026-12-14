@@ -50,6 +50,14 @@ def create_secret_store(root=None, env: str = "dev"):
     return create_default_store(root or JOBRUNNER_LOCAL_CACHE, env=env)
 
 
+def _plugins_from_env():
+    """BUJANG_PLUGINS (comma separated) when set, else None: every installed plugin"""
+    raw = os.environ.get("BUJANG_PLUGINS")
+    if raw is None:
+        return None
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
 def bujang_config(**overrides):
     """BujangConfig with the dashboard's locations (same folders as before bujang)"""
     from bujang import BujangConfig
@@ -62,14 +70,17 @@ def bujang_config(**overrides):
         slurm_profiles=SLURM_PROFILES,
         cluster_scripts=SLURM_CLUSTER_SCRIPTS,
         default_cluster=DEFAULT_CLUSTER,
-        # no plugins: the dashboard's cluster.yaml has the Mila clusters
-        plugins=[],
+        # the installed bujang plugins (bujang[mila]: profiles, scripts, ssh config for the settings
+        # page); the dashboard's cluster.yaml wins on a cluster in both. BUJANG_PLUGINS=a,b picks
+        # some, empty: none
+        plugins=_plugins_from_env(),
         # the clusters added with `bujang cluster add` (~/.config/bujang/*.yaml); cluster.yaml wins
         # on a name in both. BUJANG_USER_CONFIG_DIR moves it, empty: none
         user_config_dir=os.environ.get("BUJANG_USER_CONFIG_DIR", default_user_config_dir()) or None,
-        # rsync the results of a running job straight from its compute node (Mila)
-        early_sync_host="{batch_host}.server.mila.quebec",
-        early_sync_source="/tmp/{job_id}/cuda/results/runs/",
+        # rsync the results of a running job from its compute node ($BUJANG_TMP_DIR/output)
+        early_sync_source="/tmp/{job_id}/output/",
+        # the settings page may edit ~/.config/bujang/config.yaml and install/remove SSH keys
+        settings_writable=True,
     )
     settings.update(overrides)
     return BujangConfig(**settings)

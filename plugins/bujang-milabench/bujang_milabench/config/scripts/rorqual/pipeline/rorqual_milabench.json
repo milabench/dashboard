@@ -1,0 +1,32 @@
+{
+  "name": "rorqual_milabench",
+  "type": "pipeline",
+  "description": "milabench on rorqual: 1. milabench_prepare.sh installs the benchmarks and downloads their data into the environment ENV_NAME=main (~/links/scratch/milabench/envs/main), on the data mover (ssh step: the compute nodes have no internet), profile rorqual/datamover/datamover; 2. once it succeeds, milabench_run.sh runs the suite on 4 H100 (rorqual/gpu/4-gpu), offline. Change CONFIG / SELECT in both steps (the same), the profile of step 2 for other GPUs or nodes (SELECT=multinode on a multi-node profile); a prepared environment needs only step 2.",
+  "definition": {
+    "type": "sequential",
+    "name": "main",
+    "jobs": [
+      {
+        "type": "job",
+        "script": "milabench_prepare.sh",
+        "profile": "rorqual/datamover/datamover",
+        "label": "milabench prepare {ENV_NAME}",
+        "env": {
+          "MILABENCH_DIR": "links/scratch/milabench"
+        }
+      },
+      {
+        "type": "job",
+        "script": "milabench_run.sh",
+        "profile": "rorqual/gpu/4-gpu",
+        "label": "milabench run {RUN_PREFIX} {SELECT}",
+        "env": {
+          "MILABENCH_DIR": "links/scratch/milabench",
+          "OFFLINE": "1",
+          "RUN_PREFIX": "rorqual"
+        }
+      }
+    ]
+  },
+  "job_id": null
+}
